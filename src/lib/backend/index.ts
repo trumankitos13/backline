@@ -16,6 +16,7 @@ export type {
   AuthUser,
   AvailabilityLocation,
   AvailabilityMatch,
+  LoadSection,
   PersistedData,
   SosBroadcastDetails,
   SosBroadcastResult,

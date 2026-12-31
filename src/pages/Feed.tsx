@@ -3,6 +3,7 @@
 // acting-as context, with the fee kept private (it lives in the DM offer).
 
 import { useMemo, useState } from "react";
+import { NotLoaded } from "../components/LoadStatus";
 import { Page } from "../components/shell";
 import { Button, EmptyState, Mono } from "../components/ui";
 import { PulseIcon } from "../components/icons";
@@ -66,6 +67,9 @@ export default function Feed() {
           (p) => p.author.type === "player" || state.following.includes(p.author.id),
         );
   const posts = [...openingPosts, ...catalogPosts];
+  const followsMissing = state.missing?.includes("following");
+  const feedMissing = state.missing?.includes("openings")
+    || (tab === "following" && followsMissing);
 
   return (
     <Page wide title="Your scene" subtitle={<Mono className="text-text-lo">{sceneLabel}</Mono>}>
@@ -95,9 +99,14 @@ export default function Feed() {
             ))}
           </div>
 
+          <NotLoaded
+            sections={tab === "following" ? ["following", "openings"] : ["openings"]}
+            className="mb-4"
+          />
+
           {/* nudge when every band/venue has been unfollowed but musician
               posts keep the feed alive */}
-          {tab === "following" && state.following.length === 0 && posts.length > 0 && (
+          {tab === "following" && state.following.length === 0 && !followsMissing && posts.length > 0 && (
             <div className="mb-4 flex flex-wrap items-center justify-between gap-x-3 gap-y-2 rounded-xl border border-hairline-subtle bg-surface-900 px-4 py-3">
               <p className="text-sm text-text-mid">
                 You're not following any venues or bands — only musician reels land here.
@@ -113,7 +122,7 @@ export default function Feed() {
             <TonightInTown />
           </div>
 
-          {posts.length === 0 ? (
+          {posts.length === 0 && feedMissing ? null : posts.length === 0 ? (
             <EmptyState
               icon={<PulseIcon size={30} />}
               title="Your feed is quiet"

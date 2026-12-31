@@ -65,6 +65,12 @@ function query(data: unknown, table?: string) {
 
 vi.mock("../supabase", () => ({
   supabase: {
+    auth: {
+      getSession: () => Promise.resolve({
+        data: { session: { user: { id: "user-1", email: null } } },
+        error: null,
+      }),
+    },
     from: (table: string) => query(rows[table], table),
     rpc: () => Promise.resolve({ data: [], error: null }),
     storage: {

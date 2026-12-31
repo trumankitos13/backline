@@ -16,6 +16,18 @@ const anonKey = import.meta.env.VITE_SUPABASE_ANON_KEY;
 
 export const isSupabaseConfigured = Boolean(url && anonKey);
 
+// Same key supabase-js picks by default, named here so sign-out can clear it.
+const sessionKey = isSupabaseConfigured
+  ? `sb-${new URL(url).hostname.split(".")[0]}-auth-token`
+  : "";
+
 export const supabase: SupabaseClient = isSupabaseConfigured
-  ? createClient(url, anonKey)
+  ? createClient(url, anonKey, { auth: { storageKey: sessionKey } })
   : (null as unknown as SupabaseClient);
+
+/** Drop the session saved on this device without contacting the auth server. */
+export function forgetSavedSession(): void {
+  for (const suffix of ["", "-code-verifier", "-user"]) {
+    localStorage.removeItem(`${sessionKey}${suffix}`);
+  }
+}

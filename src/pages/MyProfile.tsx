@@ -4,6 +4,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
+import { NotLoaded } from "../components/LoadStatus";
 import { Page } from "../components/shell";
 import {
   Avatar,
@@ -225,55 +226,57 @@ export default function MyProfile() {
 
       {/* ------------------------------------------- expiring availability */}
       <Card className="mt-6 p-4">
-        <div className="flex items-start justify-between gap-4">
-          <div className="min-w-0">
-            <p className="text-sm font-semibold text-text-hi">Available for last-minute gigs</p>
-          <p className="mt-0.5 text-xs leading-relaxed text-text-lo">
-            {user.availableTonight
-              ? user.availableUntil
-                ? `You're searchable until ${new Date(user.availableUntil).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}. Keep your phone loud.`
-                : "You're searchable for the next few hours. Keep your phone loud."
-              : "Go live for a limited window so bands hunting a last-minute sub can find you."}
-          </p>
+        <NotLoaded sections={["availability"]}>
+          <div className="flex items-start justify-between gap-4">
+            <div className="min-w-0">
+              <p className="text-sm font-semibold text-text-hi">Available for last-minute gigs</p>
+            <p className="mt-0.5 text-xs leading-relaxed text-text-lo">
+              {user.availableTonight
+                ? user.availableUntil
+                  ? `You're searchable until ${new Date(user.availableUntil).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}. Keep your phone loud.`
+                  : "You're searchable for the next few hours. Keep your phone loud."
+                : "Go live for a limited window so bands hunting a last-minute sub can find you."}
+            </p>
+            </div>
+            <Toggle
+              checked={user.availableTonight}
+              disabled={availabilityBusy}
+              onChange={(next) => { void changeAvailability(next); }}
+              label="Available for last-minute gigs"
+            />
           </div>
-          <Toggle
-            checked={user.availableTonight}
-            disabled={availabilityBusy}
-            onChange={(next) => { void changeAvailability(next); }}
-            label="Available for last-minute gigs"
-          />
-        </div>
-        {!user.availableTonight && (
-          <div className="mt-4 space-y-3 border-t border-hairline-subtle pt-3">
-            <label className="flex items-center justify-between gap-3 text-xs text-text-mid">
-              <span>Availability window</span>
-              <select
-                value={availabilityHours}
-                onChange={(event) => setAvailabilityHours(Number(event.currentTarget.value))}
-                className="rounded-lg border border-hairline-strong bg-surface-900 px-2.5 py-2 text-xs text-text-hi focus:border-amber-500 focus:outline-none"
-              >
-                <option value={2}>2 hours</option>
-                <option value={4}>4 hours</option>
-                <option value={8}>8 hours</option>
-              </select>
-            </label>
-            <label className="flex items-start gap-2 text-xs leading-relaxed text-text-mid">
-              <input
-                type="checkbox"
-                checked={shareLocationForMatching}
-                onChange={(event) => setShareLocationForMatching(event.currentTarget.checked)}
-                className="mt-0.5 accent-amber-500"
-              />
-              <span>
-                Use my precise location for nearby matching. Coordinates stay private and matches
-                see only rounded distance. Leave this off for scene-wide matching.
-              </span>
-            </label>
-          </div>
-        )}
-        {availabilityError && (
-          <p className="mt-3 text-xs text-red-300" role="alert">{availabilityError}</p>
-        )}
+          {!user.availableTonight && (
+            <div className="mt-4 space-y-3 border-t border-hairline-subtle pt-3">
+              <label className="flex items-center justify-between gap-3 text-xs text-text-mid">
+                <span>Availability window</span>
+                <select
+                  value={availabilityHours}
+                  onChange={(event) => setAvailabilityHours(Number(event.currentTarget.value))}
+                  className="rounded-lg border border-hairline-strong bg-surface-900 px-2.5 py-2 text-xs text-text-hi focus:border-amber-500 focus:outline-none"
+                >
+                  <option value={2}>2 hours</option>
+                  <option value={4}>4 hours</option>
+                  <option value={8}>8 hours</option>
+                </select>
+              </label>
+              <label className="flex items-start gap-2 text-xs leading-relaxed text-text-mid">
+                <input
+                  type="checkbox"
+                  checked={shareLocationForMatching}
+                  onChange={(event) => setShareLocationForMatching(event.currentTarget.checked)}
+                  className="mt-0.5 accent-amber-500"
+                />
+                <span>
+                  Use my precise location for nearby matching. Coordinates stay private and matches
+                  see only rounded distance. Leave this off for scene-wide matching.
+                </span>
+              </label>
+            </div>
+          )}
+          {availabilityError && (
+            <p className="mt-3 text-xs text-red-300" role="alert">{availabilityError}</p>
+          )}
+        </NotLoaded>
       </Card>
 
       <Card className="mt-4 p-4">
@@ -360,6 +363,7 @@ export default function MyProfile() {
       </div>
 
       {/* ------------------------------------------------- your projects */}
+      <NotLoaded sections={["projects", "openings"]} className="mt-8" />
       {state.projects.length > 0 && (
         <section className="mt-8">
           <SectionHeader
@@ -571,16 +575,18 @@ export default function MyProfile() {
             ))}
           </div>
         ) : (
-          <EmptyState
-            icon={<UsersIcon size={30} />}
-            title="Not following anyone yet"
-            body="Follow bands and venues to fill your feed with gigs, reels, and SOS sub calls."
-            action={
-              <Button size="sm" variant="secondary" onClick={() => navigate("/bands")}>
-                Browse bands
-              </Button>
-            }
-          />
+          <NotLoaded sections={["following"]}>
+            <EmptyState
+              icon={<UsersIcon size={30} />}
+              title="Not following anyone yet"
+              body="Follow bands and venues to fill your feed with gigs, reels, and SOS sub calls."
+              action={
+                <Button size="sm" variant="secondary" onClick={() => navigate("/bands")}>
+                  Browse bands
+                </Button>
+              }
+            />
+          </NotLoaded>
         )}
       </section>
 

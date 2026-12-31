@@ -70,7 +70,7 @@ export function GroupThread({ conversation }: { conversation: Conversation }) {
           : "Pickup project";
 
   return (
-    <div className="mx-auto flex h-[calc(100dvh-5rem)] w-full max-w-2xl flex-col md:h-[calc(100dvh-2rem)]">
+    <div className="mx-auto flex h-[calc(100dvh-5rem-var(--load-strip,0px))] w-full max-w-2xl flex-col md:h-[calc(100dvh-2rem-var(--load-strip,0px))]">
       {/* header — project lockup + roster strip */}
       <header className="border-b border-hairline-subtle bg-ink/95 px-2.5 py-2.5 backdrop-blur-md sm:px-4">
         <div className="flex items-center gap-2">

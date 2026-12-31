@@ -6,6 +6,7 @@ import { useState, type ChangeEvent, type FormEvent } from "react";
 import type { Booking, BookingCheckIn, BookingDisputeReason, Player } from "../../lib/types";
 import { useApp } from "../../lib/store";
 import { isCloudBackend } from "../../lib/backend";
+import { NotLoaded } from "../LoadStatus";
 import { Button, Card, Mono, StarInput, Stars } from "../ui";
 import { CalendarIcon, CheckIcon, ClockIcon, LockIcon, MusicNoteIcon } from "../icons";
 import { Field, inputCls } from "./form";
@@ -41,6 +42,10 @@ function CheckInRow({
     && (checkIn.status === "requested" || checkIn.status === "changes_requested");
   const overdue = (checkIn.status === "requested" || checkIn.status === "changes_requested")
     && new Date(checkIn.dueAt).getTime() < Date.now();
+
+  // Sent, but there is no link to play it: say so rather than show nothing.
+  const recordingUnavailable = !checkIn.recordingUrl
+    && Boolean(checkIn.recordingName ?? checkIn.submittedAt);
 
   async function submitRecording(event: ChangeEvent<HTMLInputElement>) {
     const file = event.currentTarget.files?.[0];
@@ -117,6 +122,13 @@ function CheckInRow({
           Your browser cannot play this check-in recording.
         </video>
       )}
+      {recordingUnavailable && (
+        <p className="mt-3 rounded-lg border border-[color-mix(in_srgb,var(--color-danger)_40%,transparent)] bg-[color-mix(in_srgb,var(--color-danger)_10%,transparent)] px-2.5 py-2 text-xs leading-relaxed break-words text-[var(--color-danger)]">
+          <span className="font-semibold">Recording unavailable.</span>{" "}
+          {checkIn.recordingName ? `"${checkIn.recordingName}"` : "A recording"} was sent, but it
+          can't be played right now.
+        </p>
+      )}
 
       {canSubmit && (
         <label className={`mt-3 flex cursor-pointer items-center justify-center gap-2 rounded-xl border px-3 py-2.5 text-xs font-semibold transition-colors ${
@@ -175,7 +187,9 @@ function CheckInRow({
 }
 
 function BookingCheckIns({ booking, incoming }: { booking: Booking; incoming: boolean }) {
-  const checkIns = booking.checkIns ?? [];
+  // undefined: they weren't read, which is not the same as having none
+  if (!booking.checkIns) return <NotLoaded sections={["checkIns"]} className="mx-4 mb-4" />;
+  const { checkIns } = booking;
   if (checkIns.length === 0) return null;
   const approved = checkIns.filter((checkIn) => checkIn.status === "approved").length;
   return (

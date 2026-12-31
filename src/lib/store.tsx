@@ -10,6 +10,7 @@
 
 import {
   createContext,
+  useCallback,
   useContext,
   useEffect,
   useMemo,
@@ -32,16 +33,25 @@ import type {
   NotificationPreferences,
   Opening,
 } from "./types";
-import { getPlayer, installCatalog, loadAndInstallCatalog, loadCatalogPersistAndReload } from "./data";
+import {
+  getPlayer,
+  installCatalog,
+  loadAndInstallCatalog,
+  loadCatalogPersistAndReload,
+  type Catalog,
+} from "./data";
+import type { SceneId } from "./scenes";
 import { instrument, instrumentLabel } from "./instruments";
 import { upsertMessage } from "./conversations";
 import { scopePersistedData } from "./sceneScope";
+import { keepLoadedSections } from "./partialLoad";
 import {
   backend,
   isCloudBackend,
   type AuthUser,
   type AvailabilityLocation,
   type AvailabilityMatch,
+  type LoadSection,
   type PersistedData,
   type SosBroadcastDetails,
   type SosBroadcastResult,
@@ -70,6 +80,8 @@ export interface AppState {
   openings: Opening[];
   /** pickup projects / standing bands the user created (assemble flow) */
   projects: Band[];
+  /** sections that have never loaded: their empty values are not real data */
+  missing?: LoadSection[];
 }
 
 const EMPTY_STATE: AppState = {
@@ -95,7 +107,8 @@ const EMPTY_STATE: AppState = {
 };
 
 type Action =
-  | { type: "HYDRATE"; data: PersistedData }
+  /** `keep`: the current state belongs to the same account, so failed sections keep it */
+  | { type: "HYDRATE"; data: PersistedData; failed?: LoadSection[]; keep?: boolean }
   | { type: "SET_USER"; user: CurrentUser }
   | { type: "UPDATE_USER"; patch: Partial<CurrentUser> }
   | { type: "TOGGLE_FOLLOW"; id: string }
@@ -118,8 +131,13 @@ type Action =
 
 function reducer(state: AppState, action: Action): AppState {
   switch (action.type) {
-    case "HYDRATE":
-      return { ...EMPTY_STATE, ...scopePersistedData(action.data) };
+    case "HYDRATE": {
+      const failed = action.failed ?? [];
+      const data = action.keep
+        ? keepLoadedSections(state, action.data, failed)
+        : { ...action.data, missing: failed };
+      return { ...EMPTY_STATE, ...scopePersistedData(data) };
+    }
     case "SET_USER":
       return { ...state, user: action.user };
     case "UPDATE_USER":
@@ -392,21 +410,72 @@ export interface AppApi {
   // auth (cloud mode)
   signIn(email: string, password: string): Promise<AuthResult>;
   signUp(email: string, password: string, name: string): Promise<AuthResult>;
+  /** always ends the session on this device, even with no connection */
   signOut(): Promise<void>;
+  /** load again after a failed load; never rejects, the outcome shows in auth/loadIssue */
+  retryLoad(): Promise<void>;
   resetPassword(email: string): Promise<AuthResult>;
 }
 
-export type AuthStatus = "loading" | "signedOut" | "signedIn";
+/** "failed": the session or the account's required data could not be loaded */
+export type AuthStatus = "loading" | "signedOut" | "signedIn" | "failed";
 export interface AuthState {
   status: AuthStatus;
   user: AuthUser | null;
+}
+
+/** What the last load could not bring up to date while the app stays usable. */
+export interface LoadIssue {
+  /** the whole refresh failed; everything on screen is from an earlier load */
+  stale: boolean;
+  sections: LoadSection[];
 }
 
 const AppContext = createContext<{
   state: AppState;
   api: AppApi;
   auth: AuthState;
+  loadIssue: LoadIssue | null;
 } | null>(null);
+
+/** A load with no answer by now shows as failed; a late answer still applies. */
+const LOAD_TIMEOUT_MS = 15_000;
+/** How long sign-out waits for push cleanup, which can hang without a worker. */
+const PUSH_CLEANUP_MS = 4_000;
+
+/** Settles with `work`, or once `deadline` passes, after calling `onTimeout`. */
+async function byDeadline(work: Promise<void>, deadline: number, onTimeout: () => void) {
+  let timer: number | undefined;
+  const timeout = new Promise<void>((resolve) => {
+    timer = window.setTimeout(() => {
+      onTimeout();
+      resolve();
+    }, Math.max(0, deadline - Date.now()));
+  });
+  await Promise.race([work, timeout]);
+  window.clearTimeout(timer);
+}
+
+async function loadCatalogOrNull(scene: SceneId): Promise<Catalog | null> {
+  try {
+    return await backend.loadCatalog(scene);
+  } catch (error) {
+    console.error("[backline] catalog load failed", error);
+    return null;
+  }
+}
+
+async function removeBrowserPush(user: AuthUser): Promise<void> {
+  const subscription = await getBrowserPushSubscription().catch(() => null);
+  if (!subscription) return;
+  // Together, so this browser unsubscribes even when the server doesn't answer.
+  await Promise.all([
+    backend.removePushSubscription(user, subscription.endpoint).catch((error) => {
+      console.error("[backline] push cleanup failed", error);
+    }),
+    subscription.unsubscribe().catch(() => false),
+  ]);
+}
 
 function uid(prefix: string): string {
   return `${prefix}-${crypto.randomUUID()}`;
@@ -434,71 +503,159 @@ export function AppProvider({ children }: { children: ReactNode }) {
     stateRef.current = state;
   }, [state]);
 
-  // boot: resolve session, load data, and subscribe to auth changes
-  useEffect(() => {
-    let cancelled = false;
-    let sawInitial = false;
+  const [loadIssue, setLoadIssue] = useState<LoadIssue | null>(null);
+  /** the account whose data is in `state`, or null before the first good load */
+  const loadedForRef = useRef<string | null>(null);
+  /** bumped on every sign-in/out, so an older session check can't undo it */
+  const authChangesRef = useRef(0);
+  /** loads can overlap; an older one must not replace a newer result */
+  const loadsRef = useRef({ started: 0, applied: 0, failed: 0 });
 
-    async function hydrateFor(user: AuthUser | null) {
-      // catalog + user slice in parallel; the DB catalog (cloud mode) is
-      // installed before hydrate renders anything. Local mode explicitly
-      // supplies the built-in demo catalog; cloud mode always supplies an
-      // account-backed catalog, even when that catalog is empty.
-      const [guestCatalog, data] = await Promise.all([
-        // Profiles load separately, so guest sessions must have a stable
-        // default catalog until their saved scene is known.
-        backend.loadCatalog("austin").catch((e) => {
-          console.error("[backline] catalog load failed", e);
-          return null;
-        }),
-        backend.load(user),
-      ]);
-      if (cancelled) return;
-      const catalog = data.user?.scene && data.user.scene !== "austin"
-          ? await backend.loadCatalog(data.user.scene).catch((e) => {
-            console.error("[backline] scene catalog load failed — using Austin catalog", e);
-            return guestCatalog;
-          })
-        : guestCatalog;
-      if (cancelled) return;
-      if (catalog) installCatalog(catalog);
-      dispatch({ type: "HYDRATE", data });
+  const clearAccount = useCallback(() => {
+    loadedForRef.current = null;
+    dispatch({ type: "HYDRATE", data: EMPTY_STATE });
+    setLoadIssue(null);
+  }, []);
+
+  const showSignedOut = useCallback(() => {
+    authChangesRef.current += 1;
+    authUserRef.current = null;
+    clearAccount();
+    setAuth({ status: "signedOut", user: null });
+  }, [clearAccount]);
+
+  /**
+   * Every load of the signed-in account goes through here: boot, sign-in,
+   * realtime changes, reloads and retries. It never rejects.
+   */
+  const loadAccount = useCallback(async (
+    user: AuthUser | null,
+    deadline = Date.now() + LOAD_TIMEOUT_MS,
+  ) => {
+    const accountId = user?.id ?? "";
+    const loads = loadsRef.current;
+    const run = ++loads.started;
+    const superseded = () =>
+      run < loads.applied || (authUserRef.current?.id ?? "") !== accountId;
+
+    // Another account's data must not stay on screen while this one loads.
+    if (loadedForRef.current !== null && loadedForRef.current !== accountId) {
+      clearAccount();
+      setAuth({ status: "loading", user });
     }
 
-    (async () => {
-      const sessionUser = await backend.getSession();
-      if (cancelled) return;
-      authUserRef.current = sessionUser;
-      if (isCloudBackend && !sessionUser) {
-        setAuth({ status: "signedOut", user: null });
+    const showFailure = (error: unknown) => {
+      captureError(error, { operation: "load" });
+      console.error("[backline] load failed", error);
+      if (superseded()) return;
+      loads.failed = Math.max(loads.failed, run);
+      if (loadedForRef.current === accountId) {
+        // Keep what is already on screen; it is this account's own data.
+        setLoadIssue((current) => ({ stale: true, sections: current?.sections ?? [] }));
         return;
       }
-      await hydrateFor(sessionUser);
-      if (cancelled) return;
-      setAuth({ status: "signedIn", user: sessionUser });
-    })();
+      setAuth({ status: "failed", user });
+    };
+
+    const readAndShow = async () => {
+      // The catalog is installed before the hydrate renders anything. The scene
+      // is only known once the profile loads, so start with the likely one.
+      const likelyScene = stateRef.current.user?.scene ?? "austin";
+      const [likelyCatalog, { failed: failedReads = [], ...data }] = await Promise.all([
+        loadCatalogOrNull(likelyScene),
+        backend.load(user),
+      ]);
+      const scene = data.user?.scene ?? "austin";
+      const sceneCatalog = scene === likelyScene
+        ? likelyCatalog
+        : await loadCatalogOrNull(scene);
+      if (superseded()) return;
+
+      const keep = loadedForRef.current === accountId;
+      if (sceneCatalog) installCatalog(sceneCatalog);
+      else if (!keep && likelyCatalog) installCatalog(likelyCatalog);
+      // Until a catalog is installed the arrays hold the demo players.
+      else if (!keep && isCloudBackend) {
+        installCatalog({ players: [], bands: [], venues: [], events: [], feedPosts: [] });
+      }
+      const failed: LoadSection[] = sceneCatalog ? failedReads : [...failedReads, "players"];
+
+      loads.applied = run;
+      loadedForRef.current = accountId;
+      dispatch({ type: "HYDRATE", data, failed, keep });
+      const stale = run < loads.failed;
+      setLoadIssue(stale || failed.length > 0 ? { stale, sections: failed } : null);
+      setAuth((current) => (
+        current.status === "signedIn"
+          && current.user?.id === user?.id
+          && current.user?.email === user?.email
+          ? current
+          : { status: "signedIn", user }
+      ));
+    };
+
+    await byDeadline(readAndShow().catch(showFailure), deadline, () => {
+      showFailure(new Error("load timed out"));
+    });
+  }, [clearAccount]);
+
+  /** Resolve the saved session, then load its account. It never rejects. */
+  const start = useCallback(async () => {
+    const deadline = Date.now() + LOAD_TIMEOUT_MS;
+    const authChanges = authChangesRef.current;
+    let checked = false;
+    const showFailure = (error: unknown) => {
+      if (checked) return;
+      captureError(error, { operation: "session" });
+      console.error("[backline] session check failed", error);
+      // A newer sign-in, sign-out or retry may have got through meanwhile.
+      if (authChanges !== authChangesRef.current || loadedForRef.current !== null) return;
+      setAuth({ status: "failed", user: null });
+    };
+
+    const checkAndLoad = async () => {
+      const user = await backend.getSession();
+      checked = true;
+      if (authChanges !== authChangesRef.current) return;
+      if (isCloudBackend && !user) {
+        showSignedOut();
+        return;
+      }
+      authUserRef.current = user;
+      await loadAccount(user, Math.max(deadline, Date.now() + 1));
+    };
+
+    await byDeadline(checkAndLoad().catch(showFailure), deadline, () => {
+      showFailure(new Error("session check timed out"));
+    });
+  }, [loadAccount, showSignedOut]);
+
+  // boot: resolve session, load data, and subscribe to auth changes
+  useEffect(() => {
+    let sawInitial = false;
+    void start();
 
     const unsubscribe = backend.onAuthChange((user) => {
-      // supabase fires an INITIAL_SESSION event on subscribe; boot() above
-      // already handled first load, so skip it.
+      // supabase fires an INITIAL_SESSION event on subscribe; start() above
+      // already handles first load, so skip it.
       if (!sawInitial) {
         sawInitial = true;
         return;
       }
-      authUserRef.current = user;
       if (!user) {
-        dispatch({ type: "HYDRATE", data: EMPTY_STATE });
-        setAuth({ status: "signedOut", user: null });
+        showSignedOut();
         return;
       }
-      hydrateFor(user).then(() => setAuth({ status: "signedIn", user }));
+      authChangesRef.current += 1;
+      authUserRef.current = user;
+      void loadAccount(user);
     });
 
     return () => {
-      cancelled = true;
+      authChangesRef.current += 1;
       unsubscribe();
     };
-  }, []);
+  }, [loadAccount, showSignedOut, start]);
 
   // Cloud tables are the source of truth across devices. Rehydrate the
   // participant-scoped slice after a realtime message or booking change.
@@ -508,21 +665,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
     const user = auth.user;
     const unsubscribe = backend.subscribeToChanges(user, () => {
       window.clearTimeout(timer);
-      timer = window.setTimeout(() => {
-        backend.load(user)
-          .then(async (data) => {
-            const catalog = await backend.loadCatalog(data.user?.scene ?? "austin");
-            if (catalog) installCatalog(catalog);
-            dispatch({ type: "HYDRATE", data });
-          })
-          .catch((error) => console.error("[backline] realtime reload failed", error));
-      }, 80);
+      timer = window.setTimeout(() => void loadAccount(user), 80);
     });
     return () => {
       window.clearTimeout(timer);
       unsubscribe();
     };
-  }, [auth.status, auth.user?.id]);
+  }, [auth.status, auth.user?.id, loadAccount]);
 
   const api = useMemo<AppApi>(() => {
     // Fire-and-forget write-through; errors reach optional release telemetry
@@ -537,14 +686,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     }
 
     function reload(): Promise<void> {
-      const user = authUserRef.current;
-      return backend.load(user)
-        .then(async (data) => {
-          const catalog = await backend.loadCatalog(data.user?.scene ?? "austin");
-          if (catalog) installCatalog(catalog);
-          dispatch({ type: "HYDRATE", data });
-        })
-        .catch((e) => console.error("[backline] reload failed", e));
+      return loadAccount(authUserRef.current);
     }
 
     return {
@@ -1206,20 +1348,24 @@ export function AppProvider({ children }: { children: ReactNode }) {
       },
       async signOut() {
         const user = authUserRef.current;
-        const subscription = await getBrowserPushSubscription().catch(() => null);
-        if (user && subscription) {
-          await backend.removePushSubscription(user, subscription.endpoint).catch((error) => {
-            console.error("[backline] push cleanup failed", error);
-          });
-          await subscription.unsubscribe().catch(() => false);
+        if (user) {
+          await Promise.race([
+            removeBrowserPush(user),
+            new Promise((resolve) => window.setTimeout(resolve, PUSH_CLEANUP_MS)),
+          ]);
         }
         await backend.signOut();
+        // The auth event does this too, but not when it is the first one.
+        if (isCloudBackend) showSignedOut();
+      },
+      retryLoad() {
+        return loadedForRef.current === null ? start() : reload();
       },
       resetPassword(email) {
         return backend.resetPassword(email);
       },
     };
-  }, []);
+  }, [loadAccount, showSignedOut, start]);
 
   // Keep badges and filters honest even when the app stays open past expiry;
   // Postgres already excludes the row, this clears the matching client state.
@@ -1242,7 +1388,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, [api, state.user?.availableUntil]);
 
   return (
-    <AppContext.Provider value={{ state, api, auth }}>{children}</AppContext.Provider>
+    <AppContext.Provider value={{ state, api, auth, loadIssue }}>{children}</AppContext.Provider>
   );
 }
 

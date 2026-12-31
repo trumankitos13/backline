@@ -15,6 +15,7 @@ import {
 import { useApp, useUnreadCount, useUnreadNotificationCount } from "../lib/store";
 import { isCloudBackend } from "../lib/backend";
 import { SCENES } from "../lib/scenes";
+import { LoadStrip } from "./LoadStatus";
 import { Avatar, Wordmark } from "./ui";
 
 const NAV = [
@@ -118,7 +119,10 @@ export function Shell({ children }: { children: ReactNode }) {
       </aside>
 
       {/* main column */}
-      <main className="min-w-0 flex-1 pb-24 md:pb-8">{children}</main>
+      <main className="min-w-0 flex-1 pb-24 md:pb-8">
+        <LoadStrip />
+        {children}
+      </main>
 
       {/* mobile bottom bar with raised SOS center */}
       <nav className="fixed inset-x-0 bottom-0 z-40 flex items-stretch border-t border-hairline bg-ink/90 pb-[max(env(safe-area-inset-bottom),0.25rem)] backdrop-blur-md md:hidden">

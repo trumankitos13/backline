@@ -7,6 +7,7 @@
 
 import { useState } from "react";
 import { useSearchParams } from "react-router-dom";
+import { NotLoaded } from "../components/LoadStatus";
 import { Page } from "../components/shell";
 import { useApp } from "../lib/store";
 import { SCENES } from "../lib/scenes";
@@ -296,16 +297,18 @@ export default function Discover() {
         {/* Reels remain the visual lead, while completed accounts without
             media still appear as messageable profile cards. */}
         {results.length === 0 ? (
-          <EmptyState
-            icon={<SearchIcon size={30} />}
-            title="No players match those filters"
-            body={`Try clearing an instrument, widening the distance, or turning off free-tonight — the ${sceneLabel} scene runs deeper than it looks.`}
-            action={
-              <Button variant="secondary" size="sm" onClick={clearFilters}>
-                Clear filters
-              </Button>
-            }
-          />
+          <NotLoaded sections={["players"]}>
+            <EmptyState
+              icon={<SearchIcon size={30} />}
+              title="No players match those filters"
+              body={`Try clearing an instrument, widening the distance, or turning off free-tonight — the ${sceneLabel} scene runs deeper than it looks.`}
+              action={
+                <Button variant="secondary" size="sm" onClick={clearFilters}>
+                  Clear filters
+                </Button>
+              }
+            />
+          </NotLoaded>
         ) : reelResults.length > 0 ? (
           <div className="grid grid-cols-2 gap-x-3 gap-y-4 sm:grid-cols-3">
             {reelResults.map((p) => (

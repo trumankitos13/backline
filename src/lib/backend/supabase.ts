@@ -6,7 +6,8 @@
 // uuid, so the client never needs to round-trip to learn an id before sending
 // the first message. Bookings and messages carry client-generated text ids.
 
-import { supabase } from "../supabase";
+import { isAuthRetryableFetchError } from "@supabase/supabase-js";
+import { forgetSavedSession, supabase } from "../supabase";
 import type { SceneId } from "../scenes";
 import { normalizeOpeningScene, normalizeProjectScene } from "../sceneScope";
 import type { Catalog } from "../data";
@@ -24,7 +25,7 @@ import type {
   Opening,
   Player,
 } from "../types";
-import type { AuthResult, AuthUser, Backend, PersistedData } from "./types";
+import type { AuthResult, AuthUser, Backend, LoadedData, LoadSection } from "./types";
 
 interface SessionUser {
   id: string;
@@ -55,6 +56,26 @@ function fail(context: string, error: { message: string } | null): void {
   if (error) throw new Error(`${context}: ${error.message}`);
 }
 
+/** How long sign-out waits for the auth server before finishing on its own. */
+const SIGN_OUT_WAIT_MS = 4_000;
+
+interface ReadResult {
+  data: unknown;
+  error: { message: string } | null;
+}
+
+/** Turn a rejected read into an error result, so one read can't stop the others. */
+async function settled(read: PromiseLike<ReadResult>): Promise<ReadResult> {
+  try {
+    return await read;
+  } catch (error) {
+    return {
+      data: null,
+      error: { message: error instanceof Error ? error.message : String(error) },
+    };
+  }
+}
+
 function avatarUrl(path: unknown): string | undefined {
   if (typeof path !== "string" || !path) return undefined;
   return supabase.storage.from("avatars").getPublicUrl(path).data.publicUrl;
@@ -77,13 +98,23 @@ function mapBookingCheckIn(
   };
 }
 
+/**
+ * A playable link for a check-in recording, or undefined when there is none.
+ * A missing file must not stop the booking it belongs to from loading; the
+ * check-in keeps its recording name, so the card can say it isn't available.
+ */
 async function signedCheckInUrl(path: unknown): Promise<string | undefined> {
   if (typeof path !== "string" || !path) return undefined;
-  const { data, error } = await supabase.storage
-    .from("booking-check-ins")
-    .createSignedUrl(path, 60 * 60);
-  fail("sign check-in recording", error);
-  return data?.signedUrl;
+  try {
+    const { data, error } = await supabase.storage
+      .from("booking-check-ins")
+      .createSignedUrl(path, 60 * 60);
+    if (error) throw error;
+    return data?.signedUrl;
+  } catch (error) {
+    console.error("[backline] check-in recording unavailable", error);
+    return undefined;
+  }
 }
 
 function profileSeed(id: string): number {
@@ -172,7 +203,10 @@ export const supabaseBackend: Backend = {
   },
 
   async getSession() {
-    const { data } = await supabase.auth.getSession();
+    const { data, error } = await supabase.auth.getSession();
+    // Couldn't reach the auth server: that is not the same as signed out. Any
+    // other error means the saved session is no longer usable.
+    if (error && isAuthRetryableFetchError(error)) fail("check session", error);
     return toAuthUser(data.session?.user);
   },
 
@@ -200,7 +234,13 @@ export const supabaseBackend: Backend = {
   },
 
   async signOut() {
-    await supabase.auth.signOut();
+    const ended = await Promise.race([
+      supabase.auth.signOut().then(({ error }) => !error, () => false),
+      new Promise<false>((resolve) => setTimeout(() => resolve(false), SIGN_OUT_WAIT_MS)),
+    ]);
+    // The client keeps its session when it can't reach the auth server, so
+    // signing out offline has to clear this device itself.
+    if (!ended) forgetSavedSession();
   },
 
   async resetPassword(email): Promise<AuthResult> {
@@ -280,8 +320,8 @@ export const supabaseBackend: Backend = {
     };
   },
 
-  async load(user): Promise<PersistedData> {
-    const empty: PersistedData = {
+  async load(user): Promise<LoadedData> {
+    const empty: LoadedData = {
       user: null,
       following: [],
       conversations: [],
@@ -303,6 +343,11 @@ export const supabaseBackend: Backend = {
     };
     if (!user) return empty;
 
+    // Without a usable session the reads come back empty instead of failing,
+    // which would look like a brand-new account.
+    const sessionUser = await supabaseBackend.getSession();
+    if (sessionUser?.id !== user.id) throw new Error("load account: no active session");
+
     const [
       profileRes,
       availabilityRes,
@@ -322,7 +367,7 @@ export const supabaseBackend: Backend = {
       projectsRes,
       groupsRes,
     ] =
-      await Promise.all([
+      await Promise.all(([
         supabase.from("profiles").select("*").eq("id", user.id).maybeSingle(),
         supabase
           .from("player_availability")
@@ -363,25 +408,36 @@ export const supabaseBackend: Backend = {
         supabase.from("openings").select("*").eq("user_id", user.id).order("created_at", { ascending: false }),
         supabase.from("user_projects").select("*").eq("user_id", user.id).order("updated_at", { ascending: false }),
         supabase.from("group_conversations").select("*").eq("user_id", user.id).order("updated_at", { ascending: false }),
-      ]);
+      ] as PromiseLike<ReadResult>[]).map(settled));
 
+    // Nothing works without the profile (an unread one looks like a brand-new
+    // account) or the bookings, so those two stop the load.
     fail("load profile", profileRes.error);
-    fail("load availability", availabilityRes.error);
-    fail("load follows", followsRes.error);
     fail("load bookings", bookingsRes.error);
-    fail("load booking check-ins", checkInsRes.error);
-    fail("load conversations", convosRes.error);
-    fail("load messages", messagesRes.error);
-    fail("load direct conversations", directConvosRes.error);
-    fail("load direct messages", directMessagesRes.error);
-    fail("load direct read markers", directReadsRes.error);
-    fail("load notifications", notificationsRes.error);
-    fail("load notification preferences", notificationPreferencesRes.error);
-    fail("load likes", likesRes.error);
-    fail("load sub-responses", subsRes.error);
-    fail("load openings", openingsRes.error);
-    fail("load projects", projectsRes.error);
-    fail("load group chats", groupsRes.error);
+
+    const optionalReads: [LoadSection, string, ReadResult][] = [
+      ["availability", "availability", availabilityRes],
+      ["following", "follows", followsRes],
+      ["checkIns", "booking check-ins", checkInsRes],
+      ["savedMessages", "conversations", convosRes],
+      ["savedMessages", "messages", messagesRes],
+      ["directMessages", "direct conversations", directConvosRes],
+      ["directMessages", "direct messages", directMessagesRes],
+      ["readMarkers", "direct read markers", directReadsRes],
+      ["notifications", "notifications", notificationsRes],
+      ["notificationPreferences", "notification preferences", notificationPreferencesRes],
+      ["likes", "likes", likesRes],
+      ["subResponses", "sub-responses", subsRes],
+      ["openings", "openings", openingsRes],
+      ["projects", "projects", projectsRes],
+      ["groupChats", "group chats", groupsRes],
+    ];
+    const failed = new Set<LoadSection>();
+    for (const [section, context, { error }] of optionalReads) {
+      if (!error) continue;
+      console.error(`[backline] load ${context} failed`, error);
+      failed.add(section);
+    }
 
     const p = profileRes.data as Record<string, unknown> | null;
     const activeAvailability = availabilityRes.data as { available_until: string } | null;
@@ -426,7 +482,9 @@ export const supabaseBackend: Backend = {
       byConversation.set(convId, list);
     }
 
-    const conversations: Conversation[] = ((convosRes.data ?? []) as Record<string, unknown>[]).map(
+    // Half of a chat reads as an empty one, so a failure on either side drops both.
+    const savedRows = failed.has("savedMessages") ? [] : convosRes.data ?? [];
+    const conversations: Conversation[] = (savedRows as Record<string, unknown>[]).map(
       (c) => ({
         id: c.id as string,
         playerId: c.musician_id as string,
@@ -446,8 +504,9 @@ export const supabaseBackend: Backend = {
       ((directReadsRes.data ?? []) as { conversation_id: string; read_at: string }[])
         .map((row) => [row.conversation_id, new Date(row.read_at).getTime()]),
     );
+    const directRows = failed.has("directMessages") ? [] : directConvosRes.data ?? [];
     const directConversations: Conversation[] = (
-      (directConvosRes.data ?? []) as Record<string, unknown>[]
+      directRows as Record<string, unknown>[]
     ).map((conversation) => {
       const conversationId = conversation.id as string;
       const playerId = conversation.participant_a === user.id
@@ -466,7 +525,8 @@ export const supabaseBackend: Backend = {
           bookingId: (row.booking_id as string | null) ?? undefined,
           at: timeLabel(row.created_at as string),
         })),
-        unread: rows.filter((row) => (
+        // without the read markers every old message would count as new
+        unread: failed.has("readMarkers") ? 0 : rows.filter((row) => (
           row.sender_id !== user.id && new Date(row.created_at as string).getTime() > readAt
         )).length,
       };
@@ -497,7 +557,9 @@ export const supabaseBackend: Backend = {
       status: (b.status === "paid" ? "held" : b.status) as BookingStatus,
       openingId: (b.opening_id as string) ?? undefined,
       direction: b.user_id === user.id ? "outgoing" : "incoming",
-      checkIns: checkInsByBooking.get(b.id as string) ?? [],
+      checkIns: failed.has("checkIns")
+        ? undefined
+        : checkInsByBooking.get(b.id as string) ?? [],
     }));
 
     const notifications: NotificationItem[] = (
@@ -557,6 +619,7 @@ export const supabaseBackend: Backend = {
       projects: ((projectsRes.data ?? []) as Record<string, unknown>[]).map(
         (p) => normalizeProjectScene(p.data as Omit<Band, "scene">),
       ),
+      failed: [...failed],
     };
   },
 

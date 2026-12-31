@@ -22,6 +22,26 @@ import type {
 import type { Catalog } from "../data";
 import type { SceneId } from "../scenes";
 
+/**
+ * Parts of the app that can fail to load on their own. The profile and the
+ * bookings are not listed: without them the whole load fails.
+ */
+export type LoadSection =
+  | "availability"
+  | "following"
+  | "checkIns"
+  | "directMessages"
+  | "savedMessages"
+  | "groupChats"
+  | "readMarkers"
+  | "notifications"
+  | "notificationPreferences"
+  | "likes"
+  | "subResponses"
+  | "openings"
+  | "projects"
+  | "players";
+
 /** The per-user slice of state that gets persisted (catalog lives in data.ts). */
 export interface PersistedData {
   user: CurrentUser | null;
@@ -36,6 +56,14 @@ export interface PersistedData {
   openings: Opening[];
   /** pickup projects / standing bands the user created (assemble flow) */
   projects: Band[];
+}
+
+/**
+ * What a load returns. A section named in `failed` holds an empty placeholder,
+ * not saved data, so it must never be shown or written back as the real thing.
+ */
+export interface LoadedData extends PersistedData {
+  failed?: LoadSection[];
 }
 
 /** A minimal, backend-agnostic view of the signed-in account. */
@@ -83,12 +111,13 @@ export interface Backend {
   readonly mode: "local" | "supabase";
 
   // --- auth ---
-  /** current session, or null when signed out */
+  /** current session, or null when signed out; rejects when it can't be checked */
   getSession(): Promise<AuthUser | null>;
   /** react to sign-in / sign-out; returns an unsubscribe fn */
   onAuthChange(cb: (user: AuthUser | null) => void): () => void;
   signUp(email: string, password: string, name: string): Promise<AuthResult>;
   signIn(email: string, password: string): Promise<AuthResult>;
+  /** always ends the session on this device, even with no connection */
   signOut(): Promise<void>;
   /** send a password-reset email (no-op in local/demo mode) */
   resetPassword(email: string): Promise<AuthResult>;
@@ -101,8 +130,12 @@ export interface Backend {
    * it never falls back to fictional catalog data.
    */
   loadCatalog(scene: SceneId): Promise<Catalog | null>;
-  /** load everything persisted for `user` (or the demo default when local) */
-  load(user: AuthUser | null): Promise<PersistedData>;
+  /**
+   * Load everything persisted for `user` (or the demo default when local).
+   * Rejects when the profile or bookings can't be read; any other failed read
+   * is named in `failed` and the rest still loads.
+   */
+  load(user: AuthUser | null): Promise<LoadedData>;
   /** subscribe to participant-scoped cloud changes; demo mode returns a no-op */
   subscribeToChanges(user: AuthUser, onChange: () => void): () => void;
 
