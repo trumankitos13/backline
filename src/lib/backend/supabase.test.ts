@@ -39,6 +39,8 @@ const rows: Record<string, unknown> = {
   group_conversations: [],
 };
 const deletedTables: string[] = [];
+const upload = vi.hoisted(() => vi.fn());
+const cleanPhoto = vi.hoisted(() => vi.fn());
 
 function query(data: unknown, table?: string) {
   const result: QueryResult = { data, error: null };
@@ -48,6 +50,7 @@ function query(data: unknown, table?: string) {
       if (table) deletedTables.push(table);
       return chain;
     },
+    update: () => chain,
     eq: () => chain,
     gt: () => chain,
     not: () => chain,
@@ -69,6 +72,7 @@ vi.mock("../supabase", () => ({
     rpc: () => Promise.resolve({ data: [], error: null }),
     storage: {
       from: () => ({
+        upload,
         getPublicUrl: (path: string) => ({
           data: { publicUrl: `https://example.test/${path}` },
         }),
@@ -80,6 +84,8 @@ vi.mock("../supabase", () => ({
     },
   },
 }));
+
+vi.mock("../cleanPhoto", () => ({ cleanPhoto }));
 
 import { supabaseBackend } from "./supabase";
 
@@ -194,5 +200,29 @@ describe("supabaseBackend.reset", () => {
       "group_conversations",
     ]);
     expect(deletedTables).not.toContain("profiles");
+  });
+});
+
+describe("supabaseBackend.uploadAvatar", () => {
+  it("uploads only the redrawn photo, and nothing when the redraw fails", async () => {
+    const user = { id: "user-1", email: null };
+    const original = new File(["original"], "gig.png", { type: "image/png" });
+    const redrawn = new Blob(["redrawn"], { type: "image/jpeg" });
+    upload.mockResolvedValue({ data: {}, error: null });
+
+    cleanPhoto.mockResolvedValueOnce(redrawn);
+    await supabaseBackend.uploadAvatar(user, original);
+
+    expect(cleanPhoto).toHaveBeenCalledWith(original);
+    expect(upload).toHaveBeenCalledTimes(1);
+    const [path, body, options] = upload.mock.calls[0];
+    expect(path).toMatch(/^user-1\/avatar-\d+\.jpg$/);
+    expect(body).toBe(redrawn);
+    expect(options).toMatchObject({ contentType: "image/jpeg" });
+
+    upload.mockClear();
+    cleanPhoto.mockRejectedValueOnce(new Error("could not redraw"));
+    await expect(supabaseBackend.uploadAvatar(user, original)).rejects.toThrow("could not redraw");
+    expect(upload).not.toHaveBeenCalled();
   });
 });
