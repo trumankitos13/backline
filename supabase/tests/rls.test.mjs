@@ -4,6 +4,7 @@
 //   - catalog is publicly readable but not publicly writable
 //   - every per-user table isolates rows to their owner (A cannot read, update,
 //     or forge B's data)
+//   - signed-out visitors read only the small public profile, never the rest
 //
 // Requires a *disposable* Supabase project (never point this at production — it
 // creates and deletes users). Set:
@@ -37,6 +38,12 @@ function check(name, cond) {
 
 const admin = createClient(URL, SERVICE, { auth: { persistSession: false } });
 const anon = createClient(URL, ANON, { auth: { persistSession: false } });
+
+/** Signed-out visitors may read exactly these profile columns (SF-52). */
+const SMALL_PROFILE = ["id", "name", "avatar_path", "instruments", "genres", "scene"];
+
+/** Refused for lack of permission, not for a typo or an empty result. */
+const denied = (res) => res.error?.code === "42501";
 
 /** create a confirmed user and return an authed client + id. */
 async function makeUser(tag) {
@@ -93,6 +100,19 @@ async function main() {
   const A = await makeUser("a");
   const B = await makeUser("b");
   const C = await makeUser("c");
+
+  // SF-52: a profile stays private until its owner finishes it with a handle.
+  console.log("\nunfinished profiles:");
+  const smallColumns = SMALL_PROFILE.join(",");
+  const [anonUnfinished, bUnfinished, aOwnUnfinished] = await Promise.all([
+    anon.from("profiles").select(smallColumns).eq("id", A.id),
+    B.client.from("profiles").select("*").eq("id", A.id),
+    A.client.from("profiles").select("*").eq("id", A.id),
+  ]);
+  check("signed out, an unfinished profile returns nothing", !anonUnfinished.error && anonUnfinished.data.length === 0);
+  check("B cannot see A's unfinished profile", !bUnfinished.error && bUnfinished.data.length === 0);
+  check("A can read their own unfinished profile", aOwnUnfinished.data?.length === 1 && aOwnUnfinished.data[0].handle === null);
+
   const profileStamp = Date.now();
   const completedProfiles = await Promise.all([
     A.client.from("profiles").update({ handle: `rls_a_${profileStamp}`, instruments: ["guitar"] }).eq("id", A.id),
@@ -100,6 +120,56 @@ async function main() {
     C.client.from("profiles").update({ handle: `rls_c_${profileStamp}`, instruments: ["bass"] }).eq("id", C.id),
   ]);
   check("test accounts can complete valid public profiles", completedProfiles.every((result) => !result.error));
+
+  // SF-52: signed out, only the small profile is readable. The column list
+  // comes from the real table, so a column added later is checked too.
+  console.log("\nfinished profiles:");
+  const fullA = await A.client.from("profiles").select("*").eq("id", A.id).single();
+  if (fullA.error) throw new Error(`profile columns: ${fullA.error.message}`);
+  const profileColumns = Object.keys(fullA.data);
+  const hiddenColumns = profileColumns.filter((column) => !SMALL_PROFILE.includes(column));
+  check("the table has every small column and some hidden ones", hiddenColumns.length > 0 && hiddenColumns.length === profileColumns.length - SMALL_PROFILE.length);
+
+  for (const column of profileColumns) {
+    const [selected, filtered, sorted] = await Promise.all([
+      anon.from("profiles").select(column).eq("id", A.id),
+      anon.from("profiles").select("id").eq("id", A.id).or(`${column}.is.null,${column}.not.is.null`),
+      anon.from("profiles").select("id").eq("id", A.id).order(column),
+    ]);
+    const uses = { selected, filtered, sorted };
+    const small = SMALL_PROFILE.includes(column);
+    const wrong = Object.keys(uses).filter((use) => (small ? uses[use].data?.length !== 1 : !denied(uses[use])));
+    check(
+      `signed out, ${column} ${small ? "can" : "CANNOT"} be selected, filtered or sorted on${wrong.length ? ` (wrong when ${wrong.join(", ")})` : ""}`,
+      wrong.length === 0,
+    );
+  }
+  check("signed out, select=* is refused", denied(await anon.from("profiles").select("*").eq("id", A.id)));
+
+  const smallA = await anon.from("profiles").select(smallColumns).eq("id", A.id).single();
+  check(
+    "signed out, a finished profile's small fields load",
+    !smallA.error && SMALL_PROFILE.every((column) => JSON.stringify(smallA.data[column]) === JSON.stringify(fullA.data[column])),
+  );
+
+  const anonWrites = {
+    insert: await anon.from("profiles").insert({ id: A.id, name: "Forged" }),
+    update: await anon.from("profiles").update({ name: "Forged" }).eq("id", A.id),
+    upsert: await anon.from("profiles").upsert({ id: A.id, name: "Forged" }),
+    delete: await anon.from("profiles").delete().eq("id", A.id),
+  };
+  for (const [write, res] of Object.entries(anonWrites)) {
+    check(`signed out, profile ${write} is refused`, denied(res));
+  }
+  const afterAnonWrites = await A.client.from("profiles").select("*").eq("id", A.id).single();
+  check("signed-out writes left the profile unchanged", JSON.stringify(afterAnonWrites.data) === JSON.stringify(fullA.data));
+
+  const [bReadsA, bReadsOwn] = await Promise.all([
+    B.client.from("profiles").select("*").eq("id", A.id).single(),
+    B.client.from("profiles").select("*").eq("id", B.id).single(),
+  ]);
+  check("signed in, B reads all of A's finished profile", JSON.stringify(bReadsA.data) === JSON.stringify(fullA.data));
+  check("signed in, B reads all of their own profile", !bReadsOwn.error && profileColumns.every((column) => column in bReadsOwn.data));
 
   // Phase 4: raw availability (including optional exact location) is owner-only,
   // while the matcher returns only same-scene active profile ids + coarse distance.

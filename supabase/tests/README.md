@@ -47,6 +47,9 @@ stay green.
 ## What it checks
 
 - anon **can** read catalog, **cannot** write it
+- anon reads only a finished profile's small fields (id, name, avatar path,
+  instruments, genres, scene); every other column is refused when selected,
+  filtered or sorted on, and so are writes
 - for `profiles`, `follows`, `bookings`, `conversations`, `messages`,
   `liked_posts`, `responded_sub_posts`: user B sees **0** of user A's rows
 - B cannot UPDATE or DELETE A's booking (RLS filters it out)
