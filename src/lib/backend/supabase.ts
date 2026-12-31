@@ -7,6 +7,7 @@
 // the first message. Bookings and messages carry client-generated text ids.
 
 import { supabase } from "../supabase";
+import { cleanPhoto } from "../cleanPhoto";
 import type { SceneId } from "../scenes";
 import { normalizeOpeningScene, normalizeProjectScene } from "../sceneScope";
 import type { Catalog } from "../data";
@@ -681,12 +682,8 @@ export const supabaseBackend: Backend = {
   },
 
   async uploadAvatar(user, file) {
-    const extension = file.type === "image/png"
-      ? "png"
-      : file.type === "image/webp"
-        ? "webp"
-        : "jpg";
-    const path = `${user.id}/avatar-${Date.now()}.${extension}`;
+    const photo = await cleanPhoto(file);
+    const path = `${user.id}/avatar-${Date.now()}.jpg`;
     const existing = await supabase
       .from("profiles")
       .select("avatar_path")
@@ -694,9 +691,9 @@ export const supabaseBackend: Backend = {
       .maybeSingle();
     fail("load current avatar", existing.error);
 
-    const uploaded = await supabase.storage.from("avatars").upload(path, file, {
+    const uploaded = await supabase.storage.from("avatars").upload(path, photo, {
       cacheControl: "31536000",
-      contentType: file.type,
+      contentType: "image/jpeg",
       upsert: false,
     });
     fail("upload avatar", uploaded.error);
