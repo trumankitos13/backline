@@ -103,7 +103,7 @@ export function LoadStrip() {
 
   if (!visible) return null;
   return (
-    <div ref={stripRef} className="px-3 pt-[max(env(safe-area-inset-top),12px)]">
+    <div ref={stripRef} className="px-[12px] pt-[max(env(safe-area-inset-top),12px)]">
       <div className={`flex flex-wrap items-center gap-x-2 py-1 pr-1 pl-3 ${DANGER_BOX}`}>
         <div role="alert" className="flex min-w-0 flex-1 basis-40 items-center gap-2 py-1">
           <WarningIcon />
@@ -165,7 +165,7 @@ export function LoadFailed() {
   const [signingOut, setSigningOut] = useState(false);
 
   return (
-    <main className="flex min-h-dvh bg-ink px-6 pt-[max(env(safe-area-inset-top),24px)] pb-[max(env(safe-area-inset-bottom),24px)] text-text-hi">
+    <main className="flex min-h-dvh bg-ink px-[24px] pt-[max(env(safe-area-inset-top),24px)] pb-[max(env(safe-area-inset-bottom),24px)] text-text-hi">
       <div className="m-auto flex w-full max-w-[320px] flex-col items-center gap-5">
         <Wordmark size={32} />
         <div role="alert" className={`flex w-full items-start gap-2.5 p-4 ${DANGER_BOX}`}>
