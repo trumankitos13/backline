@@ -92,13 +92,14 @@ export function GroupThread({ conversation }: { conversation: Conversation }) {
               </p>
               <p className="flex items-center gap-1.5 text-xs text-text-lo">
                 <UsersIcon size={12} />
-                {roster.length} in the group
+                {project && `${roster.length} in the group`}
                 <Mono
                   className={`text-[10px] ${
                     project?.kind === "standing" ? "text-amber-300" : "text-cyan-300"
                   }`}
                 >
-                  · {progressLabel}
+                  {project && "· "}
+                  {progressLabel}
                 </Mono>
               </p>
             </div>

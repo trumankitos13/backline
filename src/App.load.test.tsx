@@ -15,6 +15,7 @@ import {
   missingTable,
   SAM,
   serverError,
+  THEO_ID,
 } from "./test/fakeCloud";
 
 vi.stubEnv("VITE_SUPABASE_URL", CLOUD_URL);
@@ -165,6 +166,37 @@ describe("opening the app when an optional part fails", () => {
     open("/notifications");
     expect(await screen.findByText("Alerts didn't load.")).toBeInTheDocument();
     expect(screen.queryByText("All quiet")).not.toBeInTheDocument();
+  });
+
+  it("doesn't count a group's members when its project didn't load", async () => {
+    cloud.tables.group_conversations = [{
+      data: { id: "g-1", kind: "group", title: "Saturday pickup", bandId: "p-1", messages: [], unread: 0 },
+    }];
+    cloud.tables.user_projects = [{
+      data: {
+        id: "p-1",
+        scene: "austin",
+        name: "Saturday pickup",
+        kind: "project",
+        members: [{ playerId: "me", role: "Guitar" }, { playerId: THEO_ID, role: "Drums" }],
+        openSlots: [],
+        genres: [],
+        eventIds: [],
+        followers: 0,
+        seed: 1,
+      },
+    }];
+    cloud.saveSession(MAYA);
+    const { unmount } = open("/messages/g-1");
+    expect(await screen.findByText(/2 in the group/)).toBeInTheDocument();
+    expect(screen.getByText("· Pickup project")).toBeInTheDocument();
+    unmount();
+
+    cloud.broken.set("user_projects", serverError);
+    open("/messages/g-1");
+    // Without the count there is nothing for the dot to separate.
+    expect(await screen.findByText("Pickup project")).toBeInTheDocument();
+    expect(screen.queryByText(/in the group/)).not.toBeInTheDocument();
   });
 
   it("doesn't offer default alert settings for changing when the saved ones didn't load", async () => {
