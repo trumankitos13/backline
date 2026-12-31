@@ -134,6 +134,35 @@ export function LoadStrip() {
   );
 }
 
+/** True while the last load couldn't read `section`, even if older data shows. */
+export function useDidNotLoad(section: LoadSection): boolean {
+  const { state, loadIssue } = useApp();
+  return Boolean(state.missing?.includes(section) || loadIssue?.sections.includes(section));
+}
+
+/** The inline "<Part> didn't load." box, with an optional line on what to do. */
+export function LoadNote({
+  id,
+  sections,
+  className = "",
+  children = null,
+}: {
+  id?: string;
+  sections: readonly LoadSection[];
+  className?: string;
+  children?: ReactNode;
+}) {
+  return (
+    <p id={id} className={`flex items-center gap-2 px-3 py-2.5 ${DANGER_BOX} ${className}`}>
+      <WarningIcon />
+      <span className="min-w-0">
+        {describeSections(sections)}
+        {children && <> {children}</>}
+      </span>
+    </p>
+  );
+}
+
 /**
  * Stands in for a part that has never loaded, so it isn't mistaken for an empty
  * one. Shows `children` (usually the empty state) when nothing is missing.
@@ -150,12 +179,7 @@ export function NotLoaded({
   const { state } = useApp();
   const missing = sections.filter((section) => state.missing?.includes(section));
   if (missing.length === 0) return children;
-  return (
-    <p className={`flex items-center gap-2 px-3 py-2.5 ${DANGER_BOX} ${className}`}>
-      <WarningIcon />
-      {describeSections(missing)}
-    </p>
-  );
+  return <LoadNote sections={missing} className={className} />;
 }
 
 /** Full screen for when there is no account data to show at all. */

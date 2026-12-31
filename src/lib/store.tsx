@@ -45,6 +45,7 @@ import { instrument, instrumentLabel } from "./instruments";
 import { upsertMessage } from "./conversations";
 import { scopePersistedData } from "./sceneScope";
 import { keepLoadedSections } from "./partialLoad";
+import { withTimeLimit } from "./timeLimit";
 import {
   backend,
   isCloudBackend,
@@ -440,6 +441,8 @@ const AppContext = createContext<{
 
 /** A load with no answer by now shows as failed; a late answer still applies. */
 const LOAD_TIMEOUT_MS = 15_000;
+/** Waiting for optional parts ends this long before that, so the rest can show. */
+const OPTIONAL_MARGIN_MS = 1_000;
 /** How long sign-out waits for push cleanup, which can hang without a worker. */
 const PUSH_CLEANUP_MS = 4_000;
 
@@ -456,21 +459,22 @@ async function byDeadline(work: Promise<void>, deadline: number, onTimeout: () =
   window.clearTimeout(timer);
 }
 
-async function loadCatalogOrNull(scene: SceneId): Promise<Catalog | null> {
+async function loadCatalogOrNull(scene: SceneId, until: number): Promise<Catalog | null> {
   try {
-    return await backend.loadCatalog(scene);
+    return await backend.loadCatalog(scene, until);
   } catch (error) {
     console.error("[backline] catalog load failed", error);
     return null;
   }
 }
 
-async function removeBrowserPush(user: AuthUser): Promise<void> {
+/** The browser always unsubscribes; the server's copy needs a known `user`. */
+async function removeBrowserPush(user: AuthUser | null): Promise<void> {
   const subscription = await getBrowserPushSubscription().catch(() => null);
   if (!subscription) return;
   // Together, so this browser unsubscribes even when the server doesn't answer.
   await Promise.all([
-    backend.removePushSubscription(user, subscription.endpoint).catch((error) => {
+    user && backend.removePushSubscription(user, subscription.endpoint).catch((error) => {
       console.error("[backline] push cleanup failed", error);
     }),
     subscription.unsubscribe().catch(() => false),
@@ -561,14 +565,15 @@ export function AppProvider({ children }: { children: ReactNode }) {
       // The catalog is installed before the hydrate renders anything. The scene
       // is only known once the profile loads, so start with the likely one.
       const likelyScene = stateRef.current.user?.scene ?? "austin";
+      const optionalUntil = deadline - OPTIONAL_MARGIN_MS;
       const [likelyCatalog, { failed: failedReads = [], ...data }] = await Promise.all([
-        loadCatalogOrNull(likelyScene),
-        backend.load(user),
+        loadCatalogOrNull(likelyScene, optionalUntil),
+        backend.load(user, optionalUntil),
       ]);
       const scene = data.user?.scene ?? "austin";
       const sceneCatalog = scene === likelyScene
         ? likelyCatalog
-        : await loadCatalogOrNull(scene);
+        : await loadCatalogOrNull(scene, optionalUntil);
       if (superseded()) return;
 
       const keep = loadedForRef.current === accountId;
@@ -724,7 +729,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
           amount: input.amount,
           status: "offer",
           openingId: input.openingId,
-          checkIns: input.checkIns?.map((checkIn) => ({
+          // [] means none were asked for; undefined would mean they didn't load
+          checkIns: (input.checkIns ?? []).map((checkIn) => ({
             id: uid("ci"),
             dueAt: checkIn.dueAt,
             request: checkIn.request,
@@ -1347,13 +1353,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
         return backend.signUp(email, password, name);
       },
       async signOut() {
-        const user = authUserRef.current;
-        if (user) {
-          await Promise.race([
-            removeBrowserPush(user),
-            new Promise((resolve) => window.setTimeout(resolve, PUSH_CLEANUP_MS)),
-          ]);
-        }
+        // There is no user here when the saved session couldn't be checked, but
+        // this browser must still stop getting that account's alerts.
+        await withTimeLimit(removeBrowserPush(authUserRef.current), PUSH_CLEANUP_MS)
+          .catch(() => undefined);
         await backend.signOut();
         // The auth event does this too, but not when it is the first one.
         if (isCloudBackend) showSignedOut();

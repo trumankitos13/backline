@@ -25,6 +25,15 @@ export const supabase: SupabaseClient = isSupabaseConfigured
   ? createClient(url, anonKey, { auth: { storageKey: sessionKey } })
   : (null as unknown as SupabaseClient);
 
+/** End an account's sessions on the auth server; nothing saved here changes. */
+export async function endServerSession(accessToken: string, signal: AbortSignal): Promise<void> {
+  await fetch(`${url}/auth/v1/logout?scope=global`, {
+    method: "POST",
+    headers: { apikey: anonKey, authorization: `Bearer ${accessToken}` },
+    signal,
+  });
+}
+
 /** Drop the session saved on this device without contacting the auth server. */
 export function forgetSavedSession(): void {
   for (const suffix of ["", "-code-verifier", "-user"]) {

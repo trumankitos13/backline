@@ -127,15 +127,17 @@ export interface Backend {
    * Load the shared catalog (players/bands/venues/events/feed) for one scene.
    * Local mode returns the built-in demo catalog. Cloud mode returns public
    * account profiles and empty collections for unsupported hosted surfaces;
-   * it never falls back to fictional catalog data.
+   * it never falls back to fictional catalog data. Rejects when the players
+   * don't arrive after a short wait, or by `until` (ms) when that is sooner.
    */
-  loadCatalog(scene: SceneId): Promise<Catalog | null>;
+  loadCatalog(scene: SceneId, until?: number): Promise<Catalog | null>;
   /**
    * Load everything persisted for `user` (or the demo default when local).
    * Rejects when the profile or bookings can't be read; any other failed read
-   * is named in `failed` and the rest still loads.
+   * is named in `failed` and the rest still loads. A read with no answer after a
+   * short wait, or by `optionalUntil` (ms) when that is sooner, counts as failed.
    */
-  load(user: AuthUser | null): Promise<LoadedData>;
+  load(user: AuthUser | null, optionalUntil?: number): Promise<LoadedData>;
   /** subscribe to participant-scoped cloud changes; demo mode returns a no-op */
   subscribeToChanges(user: AuthUser, onChange: () => void): () => void;
 

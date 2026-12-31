@@ -121,16 +121,40 @@ export class FakeCloud {
   signOutBroken = false;
   /** table reads hang, as on a connection that is up but going nowhere */
   neverAnswers = false;
+  /** picks the requests that get no answer until `answerHeld` */
+  hold: (url: URL) => boolean = () => false;
+  private readonly held: Array<() => void> = [];
+  /** everything sent to change data, in order */
+  readonly writes: Array<{ method: string; path: string; body: string }> = [];
 
   /** Put a signed-in session where the client looks for it on startup. */
   saveSession(account: FakeAccount): void {
     localStorage.setItem(SESSION_KEY, JSON.stringify(this.session(account)));
   }
 
+  /** Send the answers that were held back, however late they are by now. */
+  answerHeld(): void {
+    this.hold = () => false;
+    for (const answer of this.held.splice(0)) answer();
+  }
+
   readonly fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     const request = new Request(input, init);
     const url = new URL(request.url);
     if (url.origin !== CLOUD_URL) throw new Error(`Unexpected request to ${url.origin}`);
+    if (request.method !== "GET" && url.pathname.startsWith("/rest/v1/")) {
+      this.writes.push({
+        method: request.method,
+        path: url.pathname.replace("/rest/v1/", ""),
+        body: await request.clone().text(),
+      });
+    }
+    if (this.hold(url)) {
+      await new Promise<void>((resolve, reject) => {
+        this.held.push(resolve);
+        init?.signal?.addEventListener("abort", () => reject(new Error("aborted")));
+      });
+    }
     if (url.pathname === "/auth/v1/token") {
       const { email } = await request.json() as { email: string };
       return json(200, this.session(email === SAM.email ? SAM : MAYA));

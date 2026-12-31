@@ -7,6 +7,7 @@ import {
   FakeCloud,
   MAYA,
   missingTable,
+  SAM,
   serverError,
 } from "../../test/fakeCloud";
 
@@ -73,6 +74,24 @@ describe("a check-in recording that can't be linked", () => {
     expect(checkIn).toMatchObject({ status: "submitted", recordingName: "take.mp4" });
     expect(checkIn.recordingUrl).toBeUndefined();
   });
+
+  it("finishes submitting when the link never arrives", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      cloud.hold = (url) => url.pathname.includes("/object/sign/");
+      const submitted = supabaseBackend.submitBookingCheckIn(
+        MAYA,
+        "bk-1",
+        "ci-1",
+        new File(["video"], "take.mp4", { type: "video/mp4" }),
+      );
+      await vi.advanceTimersByTimeAsync(7_000);
+
+      expect((await submitted).recordingUrl).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  }, 2_000);
 
   it("keeps a saved review when only the recording link fails", async () => {
     cloud.fileMissing = true;
@@ -149,5 +168,58 @@ describe("getSession", () => {
   it("counts a session that can't be refreshed any more as signed out", async () => {
     failWith(new Error("Invalid Refresh Token: Refresh Token Not Found"));
     await expect(supabaseBackend.getSession()).resolves.toBeNull();
+  });
+});
+
+describe("signOut", () => {
+  const saved = () => localStorage.getItem("sb-backline-auth-token");
+
+  function logouts() {
+    const requests: Request[] = [];
+    vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).includes("/auth/v1/logout")) {
+        requests.push(new Request(String(input), { method: init?.method, headers: init?.headers }));
+      }
+      return cloud.fetch(input, init);
+    });
+    return requests;
+  }
+
+  it("ends the session on the server and on this device, and tells the app", async () => {
+    const requests = logouts();
+    const heard: string[] = [];
+    const { data } = supabase.auth.onAuthStateChange((event) => {
+      heard.push(event);
+    });
+    await supabaseBackend.signOut();
+    data.subscription.unsubscribe();
+
+    expect(requests).toHaveLength(1);
+    expect(requests[0]!.headers.get("authorization")).toBe(`Bearer token-for-${MAYA.id}`);
+    expect(saved()).toBeNull();
+    expect(heard).toContain("SIGNED_OUT");
+  });
+
+  it("doesn't start a logout once it has stopped waiting for the saved session", async () => {
+    const requests = logouts();
+    const current = await supabase.auth.getSession();
+    let answer = () => undefined as void;
+    vi.spyOn(supabase.auth, "getSession").mockReturnValueOnce(new Promise((resolve) => {
+      answer = () => resolve(current);
+    }));
+    vi.useFakeTimers();
+    try {
+      const done = supabaseBackend.signOut();
+      await vi.advanceTimersByTimeAsync(4_500);
+      await done;
+    } finally {
+      vi.useRealTimers();
+    }
+    cloud.saveSession(SAM);
+    answer();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    expect(requests).toHaveLength(0);
+    expect(saved()).toContain(SAM.email);
   });
 });

@@ -2,7 +2,7 @@
 // part or all of their account fails to load.
 
 import { AuthRetryableFetchError } from "@supabase/supabase-js";
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -72,20 +72,59 @@ function open(path: string) {
   );
 }
 
-async function signInThroughTheForm() {
+async function signInOnThisScreen(address: string) {
   const user = userEvent.setup();
-  open("/welcome");
   await user.click((await screen.findAllByRole("button", { name: /sign in/i }))[0]!);
   const email = await screen.findByPlaceholderText("you@band.com");
   const toggle = screen.queryByPlaceholderText("Ray Delgado")
     ? screen.getAllByRole("button", { name: "Sign in" }).at(-1)
     : undefined;
   if (toggle) await user.click(toggle);
-  await user.type(email, MAYA.email);
+  await user.type(email, address);
   await user.type(screen.getByPlaceholderText("At least 6 characters"), "password");
   await user.click(screen.getByRole("button", { name: "Sign in" }));
   return user;
 }
+
+async function signInThroughTheForm() {
+  open("/welcome");
+  return signInOnThisScreen(MAYA.email);
+}
+
+/** Waits on the app's own clock, so a long wait doesn't slow the test down. */
+async function pass(ms: number) {
+  await act(() => vi.advanceTimersByTimeAsync(ms));
+}
+
+/** A browser that gets alerts; returns what it does when it stops them. */
+function browserWithAlerts() {
+  const unsubscribe = vi.fn(() => Promise.resolve(true));
+  const registration = {
+    pushManager: {
+      getSubscription: () => Promise.resolve({ endpoint: "https://push.example.test/1", unsubscribe }),
+    },
+  };
+  vi.stubGlobal("isSecureContext", true);
+  vi.stubGlobal("PushManager", class {});
+  vi.stubGlobal("Notification", class {});
+  vi.stubGlobal("navigator", Object.create(navigator, {
+    serviceWorker: {
+      value: {
+        ready: Promise.resolve(registration),
+        register: () => Promise.resolve(registration),
+        getRegistration: () => Promise.resolve(registration),
+      },
+    },
+  }));
+  return unsubscribe;
+}
+
+const removedAlerts = () => cloud.writes.filter(({ path }) => path.includes("push_subscription"));
+
+const savedAccount = () => {
+  const saved = localStorage.getItem("sb-backline-auth-token");
+  return saved ? (JSON.parse(saved) as { user: { email: string } }).user.email : null;
+};
 
 async function serverReportsAChange() {
   await act(async () => {
@@ -200,21 +239,7 @@ describe("opening the app when an optional part fails", () => {
   });
 
   it("doesn't offer default alert settings for changing when the saved ones didn't load", async () => {
-    vi.stubGlobal("isSecureContext", true);
-    vi.stubGlobal("PushManager", class {});
-    vi.stubGlobal("Notification", class {});
-    const registration = {
-      pushManager: { getSubscription: () => Promise.resolve({ endpoint: "https://push.example.test/1" }) },
-    };
-    vi.stubGlobal("navigator", Object.create(navigator, {
-      serviceWorker: {
-        value: {
-          ready: Promise.resolve(registration),
-          register: () => Promise.resolve(registration),
-          getRegistration: () => Promise.resolve(registration),
-        },
-      },
-    }));
+    browserWithAlerts();
     cloud.saveSession(MAYA);
     const { unmount } = open("/notifications");
     expect(await screen.findByText("Urgent alerts")).toBeInTheDocument();
@@ -353,5 +378,252 @@ describe("a refresh that fails while the app is open", () => {
 
     expect(await screen.findByText(FAILED_TITLE)).toBeInTheDocument();
     expect(screen.queryByText("Theo Example")).not.toBeInTheDocument();
+  });
+});
+
+describe("opening the app when an optional part never answers", () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    cloud.saveSession(MAYA);
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  const table = (name: string) => (url: URL) => url.pathname === `/rest/v1/${name}`;
+
+  it.each([
+    ["liked_posts", "Likes didn't load."],
+    ["booking_check_ins", CHECK_INS_FAILED],
+    ["player_availability", "Your availability didn't load."],
+    ["follows", "Follows didn't load."],
+    ["conversations", "Messages didn't load."],
+    ["messages", "Messages didn't load."],
+    ["direct_conversations", "Messages didn't load."],
+    ["direct_messages", "Messages didn't load."],
+    ["direct_conversation_reads", "Unread counts didn't load."],
+    ["notifications", "Alerts didn't load."],
+    ["notification_preferences", "Alert settings didn't load."],
+    ["responded_sub_posts", "Sub replies didn't load."],
+    ["openings", "Your openings didn't load."],
+    ["user_projects", "Your projects didn't load."],
+    ["group_conversations", "Group chats didn't load."],
+  ])("opens without %s and says so", async (name, message) => {
+    cloud.hold = table(name);
+    open("/profile");
+    await pass(7_000);
+
+    expect(screen.getByRole("alert")).toHaveTextContent(message);
+    expect(screen.queryByText("Loading Backline…")).not.toBeInTheDocument();
+    expect(screen.queryByText(FAILED_TITLE)).not.toBeInTheDocument();
+  });
+
+  it("opens without the player list and says so", async () => {
+    cloud.hold = (url) => table("profiles")(url) && url.searchParams.has("scene");
+    open("/messages");
+    await pass(7_000);
+
+    expect(screen.getByRole("alert")).toHaveTextContent("Players didn't load.");
+  });
+
+  it("lists the players without waiting for who is free tonight", async () => {
+    cloud.hold = table("rpc/list_available_players");
+    open("/messages");
+    await pass(7_000);
+
+    expect(screen.getByText("Theo Example")).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("shows the booking without waiting for its recording", async () => {
+    cloud.hold = (url) => url.pathname.includes("/object/sign/");
+    open("/messages/dm-1");
+    await pass(7_000);
+
+    expect(screen.getByText("Saturday set")).toBeInTheDocument();
+    expect(screen.getByText("Recording unavailable.")).toBeInTheDocument();
+  });
+
+  it("still opens in time when every optional part is slow in turn", async () => {
+    // Another scene, so its player list is only asked for after everything else.
+    cloud.profiles[0]!.scene = "nashville";
+    cloud.hold = (url) => url.pathname.includes("/object/sign/")
+      || table("liked_posts")(url)
+      || (table("profiles")(url) && url.searchParams.has("scene"));
+    open("/messages/dm-1");
+    await pass(14_500);
+
+    expect(screen.getByRole("alert")).toHaveTextContent("Likes and players didn't load.");
+    expect(screen.queryByText(FAILED_TITLE)).not.toBeInTheDocument();
+  });
+});
+
+describe("sending an offer while check-ins didn't load", () => {
+  const box = () => screen.getByRole("checkbox", { name: /Require progress check-ins/i });
+  const inAWeek = () => new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+
+  async function openTheSheet() {
+    cloud.saveSession(MAYA);
+    open("/messages/dm-1");
+    await userEvent.click(await screen.findByRole("button", { name: "Book" }));
+    fireEvent.change(await screen.findByLabelText("Gig date"), { target: { value: inAWeek() } });
+    fireEvent.change(screen.getByRole("spinbutton"), { target: { value: "250" } });
+  }
+
+  async function expectAPlainOfferToBeSent() {
+    await userEvent.click(screen.getByRole("button", { name: "Send offer" }));
+    // the offer, its note, and the message that shows the offer in the chat
+    await waitFor(() => expect(
+      cloud.writes.filter(({ path }) => path === "direct_messages"),
+    ).toHaveLength(2));
+    const paths = cloud.writes.map(({ path }) => path);
+    expect(paths).toContain("bookings");
+    expect(paths).not.toContain("rpc/create_booking_offer_with_check_ins");
+    const bookingId = (JSON.parse(
+      cloud.writes.find(({ path }) => path === "bookings")!.body,
+    ) as { id: string }).id;
+    expect(cloud.writes.at(-1)!.body).toContain(bookingId);
+  }
+
+  it("turns the option off, says why, and still sends the offer", async () => {
+    cloud.broken.set("booking_check_ins", () => missingTable("booking_check_ins"));
+    await openTheSheet();
+
+    expect(box()).toBeDisabled();
+    expect(box()).toHaveAccessibleDescription(
+      "Check-ins didn't load. You can still send this offer without them.",
+    );
+    await expectAPlainOfferToBeSent();
+    // The strip and the older booking; the new offer is known to have none.
+    expect(screen.getAllByText(CHECK_INS_FAILED)).toHaveLength(2);
+  });
+
+  it("leaves check-ins out when the box was ticked before they failed", async () => {
+    await openTheSheet();
+    await userEvent.click(box());
+    expect(screen.getByLabelText("Check-in 1 request")).toBeInTheDocument();
+
+    cloud.broken.set("booking_check_ins", () => missingTable("booking_check_ins"));
+    await serverReportsAChange();
+    await waitFor(() => expect(box()).toBeDisabled());
+
+    expect(box()).not.toBeChecked();
+    expect(screen.queryByLabelText("Check-in 1 request")).not.toBeInTheDocument();
+    await expectAPlainOfferToBeSent();
+  });
+
+  it("offers the option again, as it was, once check-ins load", async () => {
+    await openTheSheet();
+    await userEvent.click(box());
+    cloud.broken.set("booking_check_ins", serverError);
+    await serverReportsAChange();
+    await waitFor(() => expect(box()).toBeDisabled());
+
+    cloud.broken.clear();
+    await serverReportsAChange();
+    await waitFor(() => expect(box()).toBeEnabled());
+    expect(box()).toBeChecked();
+    expect(screen.getByLabelText("Check-in 1 request")).toBeInTheDocument();
+  });
+});
+
+describe("signing out", () => {
+  const WELCOME = "Your drummer bailed.";
+  const onWelcome = () => screen.findByText(WELCOME, { exact: false });
+  const signOutButton = () => screen.findByRole("button", { name: "Sign out" });
+  const loggingOut = (url: URL) => url.pathname === "/auth/v1/logout";
+
+  function sessionCheckFails() {
+    vi.spyOn(supabase.auth, "getSession").mockResolvedValue({
+      data: { session: null },
+      error: new AuthRetryableFetchError("fetch failed", 0),
+    });
+  }
+
+  it("stops this browser's alerts when the account is known", async () => {
+    const unsubscribe = browserWithAlerts();
+    cloud.broken.set("bookings", serverError);
+    cloud.saveSession(MAYA);
+    open("/messages");
+    await userEvent.click(await signOutButton());
+
+    expect(await onWelcome()).toBeInTheDocument();
+    expect(unsubscribe).toHaveBeenCalledOnce();
+    expect(removedAlerts()).toHaveLength(1);
+  });
+
+  it("stops this browser's alerts when the saved session couldn't be checked", async () => {
+    const unsubscribe = browserWithAlerts();
+    sessionCheckFails();
+    cloud.saveSession(MAYA);
+    open("/messages");
+    await userEvent.click(await signOutButton());
+
+    expect(await onWelcome()).toBeInTheDocument();
+    expect(unsubscribe).toHaveBeenCalledOnce();
+    // Whose alerts they were isn't known, so nothing is asked of the server.
+    expect(removedAlerts()).toHaveLength(0);
+    expect(savedAccount()).toBeNull();
+  });
+
+  it("stops this browser's alerts with no connection at all", async () => {
+    const unsubscribe = browserWithAlerts();
+    sessionCheckFails();
+    vi.stubGlobal("fetch", () => Promise.reject(new TypeError("Failed to fetch")));
+    cloud.saveSession(MAYA);
+    open("/messages");
+    await userEvent.click(await signOutButton());
+
+    expect(await onWelcome()).toBeInTheDocument();
+    expect(unsubscribe).toHaveBeenCalledOnce();
+    expect(savedAccount()).toBeNull();
+  });
+
+  it("finishes when the browser never answers about its alerts", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const unsubscribe = browserWithAlerts();
+      unsubscribe.mockReturnValue(new Promise(() => undefined));
+      sessionCheckFails();
+      cloud.saveSession(MAYA);
+      open("/messages");
+      fireEvent.click(await signOutButton());
+      await pass(4_500);
+
+      expect(await onWelcome()).toBeInTheDocument();
+      expect(unsubscribe).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("leaves the next person signed in when the server answers late", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      cloud.hold = loggingOut;
+      cloud.broken.set("bookings", serverError);
+      cloud.saveSession(MAYA);
+      open("/messages");
+      fireEvent.click(await signOutButton());
+      await pass(4_500);
+      expect(await onWelcome()).toBeInTheDocument();
+      expect(savedAccount()).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+
+    cloud.broken.clear();
+    await signInOnThisScreen(SAM.email);
+    await waitFor(() => expect(savedAccount()).toBe(SAM.email));
+    await waitFor(() => expect(screen.queryByText(WELCOME, { exact: false })).not.toBeInTheDocument());
+
+    await act(async () => {
+      cloud.answerHeld();
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+
+    expect(savedAccount()).toBe(SAM.email);
+    expect(screen.queryByText(WELCOME, { exact: false })).not.toBeInTheDocument();
   });
 });
