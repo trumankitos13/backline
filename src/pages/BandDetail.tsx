@@ -2,6 +2,7 @@
 // open slots with the "I can cover this" fast path into messages, and gigs.
 
 import { Link, useNavigate, useParams } from "react-router-dom";
+import { NotLoaded } from "../components/LoadStatus";
 import { Page } from "../components/shell";
 import {
   Avatar,
@@ -50,17 +51,19 @@ export default function BandDetail() {
 
   if (!band) {
     return (
-      <Page title="Band not found">
-        <EmptyState
-          icon={<UsersIcon size={32} />}
-          title="This band isn't on Backline"
-          body="Maybe they changed their name, maybe they broke up over a setlist. Either way, plenty of other groups are looking for players."
-          action={
-            <Link to="/bands">
-              <Button variant="secondary">Back to bands</Button>
-            </Link>
-          }
-        />
+      <Page title={state.missing?.includes("projects") ? undefined : "Band not found"}>
+        <NotLoaded sections={["projects"]}>
+          <EmptyState
+            icon={<UsersIcon size={32} />}
+            title="This band isn't on Backline"
+            body="Maybe they changed their name, maybe they broke up over a setlist. Either way, plenty of other groups are looking for players."
+            action={
+              <Link to="/bands">
+                <Button variant="secondary">Back to bands</Button>
+              </Link>
+            }
+          />
+        </NotLoaded>
       </Page>
     );
   }

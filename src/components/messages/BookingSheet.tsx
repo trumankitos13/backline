@@ -1,11 +1,12 @@
 // Booking offer sheet — where the money flow starts. Cloud offers wait for the
 // invited account; local demo mode keeps the simulated acceptance.
 
-import { useState, type FormEvent } from "react";
+import { useId, useState, type FormEvent } from "react";
 import type { InstrumentId, Player } from "../../lib/types";
 import { VENUES } from "../../lib/data";
 import { useApp } from "../../lib/store";
 import { isSelectableGigDate, scheduleOpening, todayIso, tomorrowIso } from "../../lib/scheduling";
+import { LoadNote, useDidNotLoad } from "../LoadStatus";
 import { Button, Chip, Modal } from "../ui";
 import { CalendarIcon, CloseIcon, DollarIcon, LockIcon, PlusIcon } from "../icons";
 import { Field, inputCls } from "./form";
@@ -105,8 +106,13 @@ export function BookingSheet({
       ? `Hey! Putting together ${project.name} — want the ${ROLE_NOUN[opening?.instrument ?? primary]} seat?`
       : `Hey! Our ${ROLE_NOUN[primary]} can't make it — can you cover?`,
   );
-  const [checkInsEnabled, setCheckInsEnabled] = useState(false);
+  const [checkInsWanted, setCheckInsWanted] = useState(false);
   const [checkIns, setCheckIns] = useState<CheckInDraft[]>([]);
+  const checkInsNoteId = useId();
+  // When check-ins can't be read, an offer that asks for them can't be saved
+  // either, so a box that was already ticked doesn't count until they load.
+  const checkInsUnavailable = useDidNotLoad("checkIns");
+  const withCheckIns = checkInsWanted && !checkInsUnavailable;
 
   let scheduled: ReturnType<typeof scheduleOpening> | null = null;
   try {
@@ -126,7 +132,7 @@ export function BookingSheet({
     }
   });
   const showTime = scheduled ? new Date(scheduled.gigAt).getTime() : Number.NaN;
-  const validCheckIns = !checkInsEnabled || (
+  const validCheckIns = !withCheckIns || (
     checkIns.length > 0
     && checkIns.length <= 6
     && parsedCheckIns.every((checkIn) => checkIn !== null
@@ -159,7 +165,7 @@ export function BookingSheet({
       amount: Math.round(parsedAmount),
       note: note.trim() || undefined,
       openingId,
-      checkIns: checkInsEnabled
+      checkIns: withCheckIns
         ? parsedCheckIns.flatMap((checkIn) => checkIn ? [checkIn] : [])
         : undefined,
     });
@@ -259,14 +265,20 @@ export function BookingSheet({
         </Field>
 
         <section className="rounded-2xl border border-hairline-subtle bg-surface-800/55 p-3.5">
-          <label className="flex cursor-pointer items-start gap-3">
+          <label
+            className={`flex items-start gap-3 ${
+              checkInsUnavailable ? "cursor-not-allowed opacity-60" : "cursor-pointer"
+            }`}
+          >
             <input
               type="checkbox"
               className="mt-1 size-4 accent-amber-400"
-              checked={checkInsEnabled}
+              disabled={checkInsUnavailable}
+              aria-describedby={checkInsUnavailable ? checkInsNoteId : undefined}
+              checked={withCheckIns}
               onChange={(event) => {
                 const enabled = event.currentTarget.checked;
-                setCheckInsEnabled(enabled);
+                setCheckInsWanted(enabled);
                 if (enabled && checkIns.length === 0 && scheduled) {
                   setCheckIns(defaultCheckIns(scheduled.gigAt));
                 }
@@ -282,7 +294,13 @@ export function BookingSheet({
             </span>
           </label>
 
-          {checkInsEnabled && (
+          {checkInsUnavailable && (
+            <LoadNote id={checkInsNoteId} sections={["checkIns"]} className="mt-3">
+              You can still send this offer without them.
+            </LoadNote>
+          )}
+
+          {withCheckIns && (
             <div className="mt-3 space-y-3 border-t border-hairline-subtle pt-3">
               {checkIns.map((checkIn, index) => (
                 <div key={checkIn.id} className="rounded-xl border border-amber-500/15 bg-ink-near p-3">

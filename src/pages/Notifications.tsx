@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { BellIcon, BoltIcon, CalendarIcon, ChatIcon, CheckIcon } from "../components/icons";
+import { NotLoaded } from "../components/LoadStatus";
 import { Page } from "../components/shell";
 import { Button, Card, EmptyState, Mono } from "../components/ui";
 import { useApp } from "../lib/store";
@@ -98,69 +99,74 @@ export default function Notifications() {
             </Button>
           </div>
 
+          {/* Unread settings would show, and save, as the defaults. */}
           {pushEnabled && (
-            <div className="grid gap-3 border-t border-hairline-subtle bg-surface-850 p-4 sm:grid-cols-2">
-              <label className="flex items-start gap-2.5 text-xs text-text-mid">
-                <input
-                  type="checkbox"
-                  checked={preferences.highPush}
-                  onChange={(event) => api.updateNotificationPreferences({ highPush: event.target.checked })}
-                  className="mt-0.5 accent-amber-500"
-                />
-                <span><strong className="block text-text-hi">Urgent alerts</strong>Offers, acceptances, and cancellations.</span>
-              </label>
-              <label className="flex items-start gap-2.5 text-xs text-text-mid">
-                <input
-                  type="checkbox"
-                  checked={preferences.normalPush}
-                  onChange={(event) => api.updateNotificationPreferences({ normalPush: event.target.checked })}
-                  className="mt-0.5 accent-cyan-400"
-                />
-                <span><strong className="block text-text-hi">Message alerts</strong>Push every new direct message.</span>
-              </label>
-              <label className="flex items-start gap-2.5 text-xs text-text-mid sm:col-span-2">
-                <input
-                  type="checkbox"
-                  checked={preferences.hardMute}
-                  onChange={(event) => api.updateNotificationPreferences({ hardMute: event.target.checked })}
-                  className="mt-0.5 accent-[var(--color-danger)]"
-                />
-                <span><strong className="block text-text-hi">Mute every push</strong>In-app alerts still arrive and stay synced.</span>
-              </label>
-              <div className="sm:col-span-2">
-                <Mono className="mb-2 block text-[10px] font-bold text-text-lo">Quiet hours · {preferences.timezone}</Mono>
-                <div className="grid grid-cols-2 gap-2">
-                  <label className="text-xs text-text-mid">
-                    From
-                    <input
-                      type="time"
-                      value={preferences.quietStart}
-                      onChange={(event) => api.updateNotificationPreferences({ quietStart: event.target.value })}
-                      className="mt-1 w-full rounded-lg border border-hairline-strong bg-surface-800 px-3 py-2 text-sm text-text-hi"
-                    />
-                  </label>
-                  <label className="text-xs text-text-mid">
-                    Until
-                    <input
-                      type="time"
-                      value={preferences.quietEnd}
-                      onChange={(event) => api.updateNotificationPreferences({ quietEnd: event.target.value })}
-                      className="mt-1 w-full rounded-lg border border-hairline-strong bg-surface-800 px-3 py-2 text-sm text-text-hi"
-                    />
-                  </label>
+            <NotLoaded sections={["notificationPreferences"]} className="mx-4 mb-4">
+              <div className="grid gap-3 border-t border-hairline-subtle bg-surface-850 p-4 sm:grid-cols-2">
+                <label className="flex items-start gap-2.5 text-xs text-text-mid">
+                  <input
+                    type="checkbox"
+                    checked={preferences.highPush}
+                    onChange={(event) => api.updateNotificationPreferences({ highPush: event.target.checked })}
+                    className="mt-0.5 accent-amber-500"
+                  />
+                  <span><strong className="block text-text-hi">Urgent alerts</strong>Offers, acceptances, and cancellations.</span>
+                </label>
+                <label className="flex items-start gap-2.5 text-xs text-text-mid">
+                  <input
+                    type="checkbox"
+                    checked={preferences.normalPush}
+                    onChange={(event) => api.updateNotificationPreferences({ normalPush: event.target.checked })}
+                    className="mt-0.5 accent-cyan-400"
+                  />
+                  <span><strong className="block text-text-hi">Message alerts</strong>Push every new direct message.</span>
+                </label>
+                <label className="flex items-start gap-2.5 text-xs text-text-mid sm:col-span-2">
+                  <input
+                    type="checkbox"
+                    checked={preferences.hardMute}
+                    onChange={(event) => api.updateNotificationPreferences({ hardMute: event.target.checked })}
+                    className="mt-0.5 accent-[var(--color-danger)]"
+                  />
+                  <span><strong className="block text-text-hi">Mute every push</strong>In-app alerts still arrive and stay synced.</span>
+                </label>
+                <div className="sm:col-span-2">
+                  <Mono className="mb-2 block text-[10px] font-bold text-text-lo">Quiet hours · {preferences.timezone}</Mono>
+                  <div className="grid grid-cols-2 gap-2">
+                    <label className="text-xs text-text-mid">
+                      From
+                      <input
+                        type="time"
+                        value={preferences.quietStart}
+                        onChange={(event) => api.updateNotificationPreferences({ quietStart: event.target.value })}
+                        className="mt-1 w-full rounded-lg border border-hairline-strong bg-surface-800 px-3 py-2 text-sm text-text-hi"
+                      />
+                    </label>
+                    <label className="text-xs text-text-mid">
+                      Until
+                      <input
+                        type="time"
+                        value={preferences.quietEnd}
+                        onChange={(event) => api.updateNotificationPreferences({ quietEnd: event.target.value })}
+                        className="mt-1 w-full rounded-lg border border-hairline-strong bg-surface-800 px-3 py-2 text-sm text-text-hi"
+                      />
+                    </label>
+                  </div>
+                  <p className="mt-1.5 text-[10px] text-text-faint">Urgent alerts can break quiet hours unless every push is muted.</p>
                 </div>
-                <p className="mt-1.5 text-[10px] text-text-faint">Urgent alerts can break quiet hours unless every push is muted.</p>
               </div>
-            </div>
+            </NotLoaded>
           )}
         </Card>
       )}
       {state.notifications.length === 0 ? (
-        <EmptyState
-          icon={<BellIcon size={34} />}
-          title="All quiet"
-          body="New messages and booking offers will land here, even if push notifications are off."
-        />
+        <NotLoaded sections={["notifications"]}>
+          <EmptyState
+            icon={<BellIcon size={34} />}
+            title="All quiet"
+            body="New messages and booking offers will land here, even if push notifications are off."
+          />
+        </NotLoaded>
       ) : (
         <Card className="divide-y divide-hairline-subtle overflow-hidden">
           {state.notifications.map((notification) => (

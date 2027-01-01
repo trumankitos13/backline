@@ -1,11 +1,13 @@
 // Conversation list: unread threads first, booking offers surfaced in previews.
 
 import { Link } from "react-router-dom";
+import { NotLoaded } from "../components/LoadStatus";
 import { Page } from "../components/shell";
 import { Avatar, Button, Card, EmptyState, Mono } from "../components/ui";
 import { ChatIcon, UsersIcon, VerifiedIcon } from "../components/icons";
 import { getPlayer } from "../lib/data";
 import { instrument } from "../lib/instruments";
+import type { LoadSection } from "../lib/backend";
 import { useApp } from "../lib/store";
 import type { Conversation, Message } from "../lib/types";
 
@@ -20,6 +22,9 @@ function previewOf(last: Message | undefined, group = false): string {
   }
   return last.from === "me" ? `You: ${text}` : text;
 }
+
+/** a chat can't be listed without its messages or the player it is with */
+const CHAT_SECTIONS: LoadSection[] = ["directMessages", "savedMessages", "groupChats", "players"];
 
 interface RowInfo {
   c: Conversation;
@@ -72,17 +77,20 @@ export default function Messages() {
       title="Messages"
       subtitle="Chats and booking offers with players around town."
     >
+      {rows.length > 0 && <NotLoaded sections={CHAT_SECTIONS} className="mb-4" />}
       {rows.length === 0 ? (
-        <EmptyState
-          icon={<ChatIcon size={34} />}
-          title="No conversations yet"
-          body="Find a player you like, say hey, and book them for a gig — every thread lands here."
-          action={
-            <Link to="/">
-              <Button size="sm">Find players</Button>
-            </Link>
-          }
-        />
+        <NotLoaded sections={CHAT_SECTIONS}>
+          <EmptyState
+            icon={<ChatIcon size={34} />}
+            title="No conversations yet"
+            body="Find a player you like, say hey, and book them for a gig — every thread lands here."
+            action={
+              <Link to="/">
+                <Button size="sm">Find players</Button>
+              </Link>
+            }
+          />
+        </NotLoaded>
       ) : (
         <Card className="divide-y divide-hairline-subtle overflow-hidden">
           {rows.map(({ c, name, seed, square, sub, verified }) => {

@@ -1,4 +1,5 @@
 import { Navigate, Route, Routes, useLocation } from "react-router-dom";
+import { LoadFailed } from "./components/LoadStatus";
 import { Shell } from "./components/shell";
 import { useApp } from "./lib/store";
 import { isCloudBackend } from "./lib/backend";
@@ -35,6 +36,11 @@ export default function App() {
   // resolving the session / initial data
   if (auth.status === "loading") {
     return <Splash />;
+  }
+
+  // the session or the account could not be loaded: offer a retry and a way out
+  if (auth.status === "failed") {
+    return <LoadFailed />;
   }
 
   // cloud mode: no session yet → route everything to the sign-in screen

@@ -8,6 +8,7 @@ import { getPlayer } from "../lib/data";
 import { instrument } from "../lib/instruments";
 import { ratingSummary } from "../lib/ratings";
 import { useApp } from "../lib/store";
+import { NotLoaded } from "../components/LoadStatus";
 import {
   Avatar,
   Button,
@@ -92,18 +93,20 @@ function ThreadView({ id }: { id: string }) {
         >
           <ArrowLeftIcon size={16} /> Back to messages
         </Link>
-        <EmptyState
-          icon={<ChatIcon size={34} />}
-          title="We couldn't find that player"
-          body="This thread points at a musician who isn't on Backline — the link may be old. Head back and pick up another conversation."
-          action={
-            <Link to="/messages">
-              <Button variant="secondary" size="sm">
-                All messages
-              </Button>
-            </Link>
-          }
-        />
+        <NotLoaded sections={["directMessages", "savedMessages", "groupChats", "players"]}>
+          <EmptyState
+            icon={<ChatIcon size={34} />}
+            title="We couldn't find that player"
+            body="This thread points at a musician who isn't on Backline — the link may be old. Head back and pick up another conversation."
+            action={
+              <Link to="/messages">
+                <Button variant="secondary" size="sm">
+                  All messages
+                </Button>
+              </Link>
+            }
+          />
+        </NotLoaded>
       </div>
     );
   }
@@ -127,7 +130,7 @@ function ThreadView({ id }: { id: string }) {
 
   return (
     // fills the viewport minus the shell's bottom padding (mobile tab bar)
-    <div className="mx-auto flex h-[calc(100dvh-5rem)] w-full max-w-2xl flex-col md:h-[calc(100dvh-2rem)]">
+    <div className="mx-auto flex h-[calc(100dvh-5rem-var(--load-strip,0px))] w-full max-w-2xl flex-col md:h-[calc(100dvh-2rem-var(--load-strip,0px))]">
       {/* header */}
       <header className="flex items-center gap-2 border-b border-hairline-subtle bg-ink/95 px-2.5 py-2.5 backdrop-blur-md sm:px-4">
         <Link
@@ -172,34 +175,36 @@ function ThreadView({ id }: { id: string }) {
         className="flex flex-1 flex-col gap-3 overflow-y-auto overscroll-contain px-4 py-4"
       >
         {messages.length === 0 && (
-          <div className="my-auto flex flex-col items-center gap-3 px-6 py-10 text-center">
-            <Avatar name={musician.name} seed={musician.seed} size={72} />
-            <div>
-              <p className="flex items-center justify-center gap-1.5 text-lg font-semibold">
-                {musician.name}
-                {musician.verified && <VerifiedIcon size={16} />}
+          <NotLoaded sections={["directMessages", "savedMessages"]}>
+            <div className="my-auto flex flex-col items-center gap-3 px-6 py-10 text-center">
+              <Avatar name={musician.name} seed={musician.seed} size={72} />
+              <div>
+                <p className="flex items-center justify-center gap-1.5 text-lg font-semibold">
+                  {musician.name}
+                  {musician.verified && <VerifiedIcon size={16} />}
+                </p>
+                <p className="mt-1 text-sm text-text-lo">
+                  {labels} ·{" "}
+                  <Mono className="text-[10px]">
+                    {musician.responseMins > 0
+                      ? `replies ~${musician.responseMins}m`
+                      : "New to Backline"}
+                  </Mono>
+                </p>
+              </div>
+              <p className="max-w-xs text-sm text-text-mid">
+                Say hey — or skip the small talk and send a booking offer straight
+                away.
               </p>
-              <p className="mt-1 text-sm text-text-lo">
-                {labels} ·{" "}
-                <Mono className="text-[10px]">
-                  {musician.responseMins > 0
-                    ? `replies ~${musician.responseMins}m`
-                    : "New to Backline"}
-                </Mono>
-              </p>
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => setBookingOpen(true)}
+              >
+                <DollarIcon size={14} /> Book {first} for a gig
+              </Button>
             </div>
-            <p className="max-w-xs text-sm text-text-mid">
-              Say hey — or skip the small talk and send a booking offer straight
-              away.
-            </p>
-            <Button
-              variant="secondary"
-              size="sm"
-              onClick={() => setBookingOpen(true)}
-            >
-              <DollarIcon size={14} /> Book {first} for a gig
-            </Button>
-          </div>
+          </NotLoaded>
         )}
 
         {messages.map((m) => {

@@ -4,6 +4,7 @@
 
 import { useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
+import { NotLoaded } from "../components/LoadStatus";
 import { Page } from "../components/shell";
 import {
   Avatar,
@@ -61,12 +62,14 @@ export default function MusicianProfile() {
   if (!m) {
     return (
       <Page>
-        <EmptyState
-          icon={<MusicNoteIcon size={34} />}
-          title="This musician has left the stage"
-          body="We couldn't find that profile — the link may be old, or they've packed up their gear. Plenty of great players are still around."
-          action={<Button onClick={() => navigate("/")}>Browse players</Button>}
-        />
+        <NotLoaded sections={["players"]}>
+          <EmptyState
+            icon={<MusicNoteIcon size={34} />}
+            title="This musician has left the stage"
+            body="We couldn't find that profile — the link may be old, or they've packed up their gear. Plenty of great players are still around."
+            action={<Button onClick={() => navigate("/")}>Browse players</Button>}
+          />
+        </NotLoaded>
       </Page>
     );
   }
