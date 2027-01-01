@@ -8,7 +8,12 @@
 
 import { isAuthRetryableFetchError } from "@supabase/supabase-js";
 import { cleanPhoto } from "../cleanPhoto";
-import { endServerSession, forgetSavedSession, supabase } from "../supabase";
+import {
+  endServerSession,
+  forgetSavedSession,
+  onSavedSessionRemoved,
+  supabase,
+} from "../supabase";
 import { withTimeLimit } from "../timeLimit";
 import type { SceneId } from "../scenes";
 import { normalizeOpeningScene, normalizeProjectScene } from "../sceneScope";
@@ -230,7 +235,11 @@ export const supabaseBackend: Backend = {
     const { data } = supabase.auth.onAuthStateChange((_event, session) => {
       cb(toAuthUser(session?.user));
     });
-    return () => data.subscription.unsubscribe();
+    const stopWatching = onSavedSessionRemoved(() => cb(null));
+    return () => {
+      data.subscription.unsubscribe();
+      stopWatching();
+    };
   },
 
   async signUp(email, password, name): Promise<AuthResult> {

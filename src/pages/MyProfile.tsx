@@ -60,6 +60,9 @@ export default function MyProfile() {
   const [shareLocationForMatching, setShareLocationForMatching] = useState(false);
   const [availabilityBusy, setAvailabilityBusy] = useState(false);
   const [availabilityError, setAvailabilityError] = useState<string | null>(null);
+  /** the scene being saved; the menu shows it before it is really theirs */
+  const [sceneSaving, setSceneSaving] = useState<SceneId | null>(null);
+  const [sceneFailed, setSceneFailed] = useState(false);
   const payoutRefreshStarted = useRef(false);
 
   const user = state.user;
@@ -133,6 +136,19 @@ export default function MyProfile() {
     // account, so just close the confirm and stay put.
     if (isCloudBackend) setConfirmReset(false);
     else navigate("/welcome");
+  };
+
+  const changeScene = async (scene: SceneId) => {
+    setSceneSaving(scene);
+    setSceneFailed(false);
+    try {
+      await api.updateUser({ scene });
+    } catch (error) {
+      console.error("[backline] scene update failed", error);
+      setSceneFailed(true);
+    } finally {
+      setSceneSaving(null);
+    }
   };
 
   const changeAvailability = async (next: boolean) => {
@@ -285,11 +301,9 @@ export default function MyProfile() {
           <span>Scene</span>
           <select
             aria-label="Scene"
-            value={user.scene}
-            onChange={(event) => {
-              void api.updateUser({ scene: event.currentTarget.value as SceneId })
-                .catch((error) => console.error("[backline] scene update failed", error));
-            }}
+            value={sceneSaving ?? user.scene}
+            disabled={sceneSaving !== null}
+            onChange={(event) => { void changeScene(event.currentTarget.value as SceneId); }}
             className="rounded-lg border border-hairline-strong bg-surface-900 px-2.5 py-2 text-sm text-text-hi focus:border-amber-500 focus:outline-none"
           >
             {SCENES.map((scene) => (
@@ -297,6 +311,11 @@ export default function MyProfile() {
             ))}
           </select>
         </label>
+        {sceneFailed && (
+          <p role="alert" className="mt-2 text-xs text-[var(--color-danger)]">
+            Your new scene didn&apos;t save, so nothing changed. Try again.
+          </p>
+        )}
         {isCloudBackend && signedInReal && (
           <div className="mt-4 flex items-center justify-between gap-4 border-t border-hairline-subtle pt-4">
             <div className="min-w-0">

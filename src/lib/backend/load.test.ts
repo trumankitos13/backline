@@ -171,6 +171,37 @@ describe("getSession", () => {
   });
 });
 
+describe("onAuthChange", () => {
+  const removed = (key: string | null) => {
+    window.dispatchEvent(new StorageEvent("storage", { key, newValue: null }));
+  };
+
+  it("reports signed out when another tab removes the saved session", () => {
+    const heard = vi.fn();
+    const stop = supabaseBackend.onAuthChange(heard);
+    localStorage.clear();
+    removed("something-else");
+    expect(heard).not.toHaveBeenCalled();
+
+    removed("sb-backline-auth-token");
+    expect(heard).toHaveBeenCalledExactlyOnceWith(null);
+    removed(null);
+    expect(heard).toHaveBeenCalledTimes(2);
+
+    stop();
+    removed(null);
+    expect(heard).toHaveBeenCalledTimes(2);
+  });
+
+  it("stays signed in when someone has signed in since", () => {
+    const heard = vi.fn();
+    const stop = supabaseBackend.onAuthChange(heard);
+    removed("sb-backline-auth-token");
+    stop();
+    expect(heard).not.toHaveBeenCalledWith(null);
+  });
+});
+
 describe("signOut", () => {
   const saved = () => localStorage.getItem("sb-backline-auth-token");
 

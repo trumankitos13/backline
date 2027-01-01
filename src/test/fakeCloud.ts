@@ -172,12 +172,17 @@ export class FakeCloud {
     return this.readTable(request, url);
   };
 
-  private readTable(request: Request, url: URL): Response {
+  private async readTable(request: Request, url: URL): Promise<Response> {
     const table = url.pathname.replace("/rest/v1/", "");
     const own = url.searchParams.get("id")?.replace("eq.", "");
     if (table === "profiles" && own && this.profileBroken) return serverError();
     const broken = this.broken.get(table);
     if (broken) return broken();
+
+    if (table === "profiles" && own && request.method === "PATCH") {
+      Object.assign(this.profiles.find((row) => row.id === own) ?? {}, await request.json());
+      return new Response(null, { status: 204 });
+    }
 
     const account = request.headers.get("authorization")?.replace("Bearer token-for-", "");
     // Row rules: a request without an account's token sees nothing, not an error.

@@ -2,7 +2,7 @@
 // part or all of their account fails to load.
 
 import { AuthRetryableFetchError } from "@supabase/supabase-js";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -31,6 +31,23 @@ let cloud: FakeCloud;
 /** what the server calls when one of the account's rows changes */
 let notifyChange: () => void;
 
+/** Live updates need a socket, so each client gets a channel that does nothing. */
+function withoutLiveUpdates(client: typeof supabase) {
+  const channel = {
+    unsubscribe: () => Promise.resolve("ok" as const),
+    teardown: () => undefined,
+    on: (_type: string, _filter: unknown, onChange: () => void) => {
+      notifyChange = onChange;
+      return channel;
+    },
+    subscribe: () => channel,
+  };
+  vi.spyOn(client, "channel").mockReturnValue(
+    channel as unknown as ReturnType<typeof supabase.channel>,
+  );
+  vi.spyOn(client, "removeChannel").mockResolvedValue("ok");
+}
+
 beforeEach(() => {
   cloud = new FakeCloud();
   cloud.tables = bookingTables();
@@ -41,19 +58,7 @@ beforeEach(() => {
   vi.spyOn(console, "error").mockImplementation(() => undefined);
 
   notifyChange = () => undefined;
-  const channel = {
-    unsubscribe: () => Promise.resolve("ok" as const),
-    teardown: () => undefined,
-    on: (_type: string, _filter: unknown, onChange: () => void) => {
-      notifyChange = onChange;
-      return channel;
-    },
-    subscribe: () => channel,
-  };
-  vi.spyOn(supabase, "channel").mockReturnValue(
-    channel as unknown as ReturnType<typeof supabase.channel>,
-  );
-  vi.spyOn(supabase, "removeChannel").mockResolvedValue("ok");
+  withoutLiveUpdates(supabase);
 });
 
 afterEach(() => {
@@ -72,17 +77,36 @@ function open(path: string) {
   );
 }
 
-async function signInOnThisScreen(address: string) {
+type Tab = ReturnType<typeof within>;
+
+/** The app as a second tab runs it: its own code and client, the same browser. */
+async function openInNewTab(path: string): Promise<Tab> {
+  vi.resetModules();
+  const client = await import("./lib/supabase");
+  const store = await import("./lib/store");
+  const { default: NewApp } = await import("./App");
+  withoutLiveUpdates(client.supabase);
+  const { container } = render(
+    <MemoryRouter initialEntries={[path]}>
+      <store.AppProvider>
+        <NewApp />
+      </store.AppProvider>
+    </MemoryRouter>,
+  );
+  return within(container);
+}
+
+async function signInOnThisScreen(address: string, tab: Tab = screen) {
   const user = userEvent.setup();
-  await user.click((await screen.findAllByRole("button", { name: /sign in/i }))[0]!);
-  const email = await screen.findByPlaceholderText("you@band.com");
-  const toggle = screen.queryByPlaceholderText("Ray Delgado")
-    ? screen.getAllByRole("button", { name: "Sign in" }).at(-1)
+  await user.click((await tab.findAllByRole("button", { name: /sign in/i }))[0]!);
+  const email = await tab.findByPlaceholderText("you@band.com");
+  const toggle = tab.queryByPlaceholderText("Ray Delgado")
+    ? tab.getAllByRole("button", { name: "Sign in" }).at(-1)
     : undefined;
   if (toggle) await user.click(toggle);
   await user.type(email, address);
-  await user.type(screen.getByPlaceholderText("At least 6 characters"), "password");
-  await user.click(screen.getByRole("button", { name: "Sign in" }));
+  await user.type(tab.getByPlaceholderText("At least 6 characters"), "password");
+  await user.click(tab.getByRole("button", { name: "Sign in" }));
   return user;
 }
 
@@ -625,5 +649,184 @@ describe("signing out", () => {
 
     expect(savedAccount()).toBe(SAM.email);
     expect(screen.queryByText(WELCOME, { exact: false })).not.toBeInTheDocument();
+  });
+});
+
+describe("signing out with other tabs open or storage blocked", () => {
+  const WELCOME = "Your drummer bailed.";
+  const loggingOut = (url: URL) => url.pathname === "/auth/v1/logout";
+  let storage: PropertyDescriptor | undefined;
+
+  const servers: Array<[string, () => void]> = [
+    ["the server answers", () => undefined],
+    ["the server is slow", () => { cloud.hold = loggingOut; }],
+    ["there is no connection", () => {
+      vi.stubGlobal("fetch", () => Promise.reject(new TypeError("Failed to fetch")));
+    }],
+  ];
+
+  function blockStorage() {
+    storage = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+    Object.defineProperty(globalThis, "localStorage", {
+      configurable: true,
+      get: () => { throw new DOMException("Access is denied", "SecurityError"); },
+    });
+  }
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  // Before the shared cleanup, which needs storage.
+  function unblockStorage() {
+    if (storage) Object.defineProperty(globalThis, "localStorage", storage);
+    storage = undefined;
+  }
+
+  async function signOutIn(tab: Tab) {
+    const button = await tab.findByRole("button", { name: "Sign out" });
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    fireEvent.click(button);
+    await pass(4_500);
+    vi.useRealTimers();
+  }
+
+  async function expectSignedOut(tab: Tab) {
+    expect(await tab.findByText(WELCOME, { exact: false })).toBeInTheDocument();
+    // Coming back to a tab makes the client look for its session again.
+    await act(async () => {
+      document.dispatchEvent(new Event("visibilitychange", { bubbles: true }));
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    });
+    expect(tab.getByText(WELCOME, { exact: false })).toBeInTheDocument();
+    expect(tab.queryByText("Theo Example")).not.toBeInTheDocument();
+  }
+
+  it.each(servers)("signs out the other open tabs when %s", async (_when, setUp) => {
+    cloud.saveSession(MAYA);
+    const first = await openInNewTab("/profile");
+    const second = await openInNewTab("/messages");
+    expect(await second.findByText("Theo Example")).toBeInTheDocument();
+
+    setUp();
+    await signOutIn(first);
+
+    await expectSignedOut(first);
+    await expectSignedOut(second);
+  });
+
+  it.each(servers)("signs out with storage blocked when %s", async (_when, setUp) => {
+    blockStorage();
+    try {
+      const tab = await openInNewTab("/welcome");
+      await signInOnThisScreen(MAYA.email, tab);
+      const user = userEvent.setup();
+      await user.click((await tab.findAllByRole("link", { name: /profile|you/i }))[0]!);
+
+      setUp();
+      await signOutIn(tab);
+
+      await expectSignedOut(tab);
+    } finally {
+      unblockStorage();
+    }
+  });
+
+  it.each(servers)("signs out the other open tabs with storage blocked when %s", async (_when, setUp) => {
+    blockStorage();
+    try {
+      const first = await openInNewTab("/profile");
+      await signInOnThisScreen(MAYA.email, first);
+      await first.findAllByRole("link", { name: /profile|you/i });
+      const second = await openInNewTab("/messages");
+      await signInOnThisScreen(MAYA.email, second);
+      expect(await second.findByText("Theo Example")).toBeInTheDocument();
+      await userEvent.click((await first.findAllByRole("link", { name: /profile|you/i }))[0]!);
+
+      setUp();
+      await signOutIn(first);
+
+      await expectSignedOut(first);
+      await expectSignedOut(second);
+    } finally {
+      unblockStorage();
+    }
+  });
+});
+
+describe("changing scene", () => {
+  const NOT_SAVED = "Your new scene didn't save, so nothing changed. Try again.";
+  const menu = () => screen.findByRole("combobox", { name: "Scene" });
+  const playersOf = (scene: string) => (url: URL) => (
+    url.pathname === "/rest/v1/profiles" && url.searchParams.get("scene") === `eq.${scene}`
+  );
+  const savedScene = () => cloud.profiles[0]!.scene;
+
+  async function openProfile() {
+    cloud.tables.user_projects = [{
+      data: {
+        id: "p-1",
+        scene: "austin",
+        name: "Saturday pickup",
+        kind: "project",
+        members: [{ playerId: "me", role: "Guitar" }],
+        openSlots: [],
+        genres: [],
+        eventIds: [],
+        followers: 0,
+        seed: 1,
+      },
+    }];
+    cloud.saveSession(MAYA);
+    open("/profile");
+    expect(await menu()).toHaveValue("austin");
+  }
+
+  it("saves the new scene when its player list never arrives", async () => {
+    await openProfile();
+    cloud.hold = playersOf("nashville");
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      fireEvent.change(await menu(), { target: { value: "nashville" } });
+      await pass(1_000);
+      expect(savedScene()).toBe("nashville");
+
+      await pass(6_500);
+      expect(await menu()).toHaveValue("nashville");
+      expect(await menu()).toBeEnabled();
+      expect(screen.getByRole("alert")).toHaveTextContent("Players didn't load.");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("saves the new scene when its player list fails", async () => {
+    await openProfile();
+    const answer = cloud.fetch;
+    vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) => (
+      playersOf("nashville")(new URL(String(input))) ? Promise.resolve(serverError()) : answer(input, init)
+    ));
+    await userEvent.selectOptions(await menu(), "nashville");
+
+    await waitFor(() => expect(savedScene()).toBe("nashville"));
+    await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("Players didn't load."), { timeout: 8_000 });
+    expect(await menu()).toHaveValue("nashville");
+  }, 12_000);
+
+  it("says so when the new scene can't be saved, and keeps everything as it was", async () => {
+    await openProfile();
+    cloud.profileBroken = true;
+    await userEvent.selectOptions(await menu(), "nashville");
+
+    expect(await screen.findByText(NOT_SAVED)).toHaveAttribute("role", "alert");
+    expect(await menu()).toHaveValue("austin");
+    expect(screen.getByText("Saturday pickup")).toBeInTheDocument();
+
+    cloud.profileBroken = false;
+    await userEvent.selectOptions(await menu(), "nashville");
+    await waitFor(() => expect(savedScene()).toBe("nashville"));
+    await waitFor(async () => expect(await menu()).toBeEnabled());
+    expect(await menu()).toHaveValue("nashville");
+    expect(screen.queryByText(NOT_SAVED)).not.toBeInTheDocument();
   });
 });

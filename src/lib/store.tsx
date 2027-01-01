@@ -37,7 +37,6 @@ import {
   getPlayer,
   installCatalog,
   loadAndInstallCatalog,
-  loadCatalogPersistAndReload,
   type Catalog,
 } from "./data";
 import type { SceneId } from "./scenes";
@@ -535,6 +534,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const loadAccount = useCallback(async (
     user: AuthUser | null,
     deadline = Date.now() + LOAD_TIMEOUT_MS,
+    // The scene is only known once the profile loads, so this is a best guess.
+    likelyScene = stateRef.current.user?.scene ?? "austin",
   ) => {
     const accountId = user?.id ?? "";
     const loads = loadsRef.current;
@@ -562,9 +563,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     };
 
     const readAndShow = async () => {
-      // The catalog is installed before the hydrate renders anything. The scene
-      // is only known once the profile loads, so start with the likely one.
-      const likelyScene = stateRef.current.user?.scene ?? "austin";
+      // The catalog is installed before the hydrate renders anything.
       const optionalUntil = deadline - OPTIONAL_MARGIN_MS;
       const [likelyCatalog, { failed: failedReads = [], ...data }] = await Promise.all([
         loadCatalogOrNull(likelyScene, optionalUntil),
@@ -1253,19 +1252,20 @@ export function AppProvider({ children }: { children: ReactNode }) {
         dispatch({ type: "SET_USER", user });
       },
       async updateUser(patch) {
-        dispatch({ type: "UPDATE_USER", patch });
         const user = authUserRef.current;
+        if (user && patch.scene !== undefined) {
+          // Saved before anything changes here: a new scene also drops the old
+          // one's openings and projects, which a failed save must leave alone.
+          await backend.updateUser(user, patch);
+          if (authUserRef.current?.id !== user.id) return;
+          dispatch({ type: "UPDATE_USER", patch });
+          // Brings the new scene's players, or says that they didn't load.
+          await loadAccount(user, undefined, patch.scene);
+          return;
+        }
+        dispatch({ type: "UPDATE_USER", patch });
         if (patch.scene !== undefined) {
-          if (!user) {
-            await loadAndInstallCatalog(patch.scene, backend.loadCatalog.bind(backend));
-            return;
-          }
-          await loadCatalogPersistAndReload({
-            scene: patch.scene,
-            loadCatalog: backend.loadCatalog.bind(backend),
-            persist: () => backend.updateUser(user, patch),
-            reload,
-          });
+          await loadAndInstallCatalog(patch.scene, backend.loadCatalog.bind(backend));
           return;
         }
         if (!user) return;
